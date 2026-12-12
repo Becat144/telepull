@@ -1,0 +1,24 @@
+# Build artifacts
+/bin/
+/dist/
+/*.fpk
+/tg-fnos-dl
+/tg-fnos-dl.exe
+/fpk/app/bin/tg-fnos-dl
+/fpk/app/bin/tdl
+
+# Frontend
+/web/node_modules/
+/web/dist/
+/internal/server/webdist/*
+!/internal/server/webdist/.gitkeep
+
+# Local runtime / test data
+/.localdata/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.env
+.DS_Store
+Thumbs.db
