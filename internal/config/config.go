@@ -110,7 +110,8 @@ func readPrivate(path string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
+	// 拒绝任何同组或其他用户访问位；兼容 fnOS @appdata 安装/升级后将私有文件规范为 0700 的行为。
+	if !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
 		return nil, errors.New("私有文件类型或权限不安全")
 	}
 	f, err := os.Open(path)

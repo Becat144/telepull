@@ -52,7 +52,7 @@ start() {
     fi
     [[ -x $bin && -x $TDL_BIN ]] || fail '应用程序或 tdl 不可执行'
     # 独立会话让 PID 同时成为进程组号。关闭锁描述符，避免子进程阻塞后续停服。
-    setsid "$bin" serve 9>&- </dev/null >/dev/null 2>&1 &
+    setsid "$bin" serve 9>&- </dev/null >/dev/null 2>>"$TRIM_PKGVAR/logs/stderr.log" &
     pid=$!
     printf '%s\n' "$pid" > "$pidfile" || { kill -TERM "$pid"; exit 1; }
     for ((i=0; i<60; i++)); do
