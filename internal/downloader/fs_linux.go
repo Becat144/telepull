@@ -9,12 +9,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func noReplace(from, to string) error {
+func moveExclusive(from, to string) (string, error) {
 	err := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
 	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP) {
-		return linkMove(from, to)
+		return "link+unlink", linkMove(from, to)
 	}
-	return err
+	return "RENAME_NOREPLACE", err
 }
 
 func space(p string) (Volume, error) {

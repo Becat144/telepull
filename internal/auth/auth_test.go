@@ -58,6 +58,39 @@ func TestLockAndPassword(t *testing.T) {
 	check(t, err)
 }
 
+func TestResetPassword(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(filepath.Join(t.TempDir(), "auth.db"))
+	check(t, err)
+	defer db.Close()
+	m, err := New(db, make([]byte, 32))
+	check(t, err)
+	check(t, m.ResetPassword(ctx, "initial"))
+	token, err := m.Login("initial")
+	check(t, err)
+	for range 5 {
+		_, err = m.Login("wrong")
+	}
+	if !errors.Is(err, ErrLocked) {
+		t.Fatal("未锁定")
+	}
+	if m.ResetPassword(ctx, " ") == nil {
+		t.Fatal("接受了空白密码")
+	}
+	check(t, m.ResetPassword(ctx, "next"))
+	if _, err = m.Verify(token); !errors.Is(err, ErrSession) {
+		t.Fatal("旧令牌仍有效")
+	}
+	if _, err = m.Login("initial"); !errors.Is(err, ErrCredentials) {
+		t.Fatal("旧密码仍有效或未解除锁定", err)
+	}
+	_, err = m.Login("next")
+	check(t, err)
+	if v, err := version(db); err != nil || v != 2 {
+		t.Fatal(v, err)
+	}
+}
+
 func TestVersionAndForgery(t *testing.T) {
 	m, _ := setup(t)
 	token, err := m.Login("initial")

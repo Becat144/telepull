@@ -7,8 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +22,7 @@ import (
 
 type Engine struct {
 	mu             sync.RWMutex
+	videoPath      string
 	Accounts       map[string]int64
 	Dialogs        []engine.Dialog
 	Messages       map[string][]engine.Message
@@ -53,6 +58,28 @@ func New() *Engine {
 }
 
 func (*Engine) Mode() string { return "mock" }
+
+// NewWithVideo 使用指定样本替换演示视频，按块复制以保留进度和取消语义。
+func NewWithVideo(path string, duration float64) (*Engine, error) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || !strings.EqualFold(filepath.Ext(path), ".mp4") {
+		return nil, errors.New("MOCK_VIDEO_PATH 必须是非空 MP4 文件")
+	}
+	if duration <= 0 || math.IsInf(duration, 0) || math.IsNaN(duration) {
+		return nil, errors.New("MOCK_VIDEO_DURATION_SEC 必须为正数")
+	}
+	m := New()
+	m.videoPath = path
+	for _, messages := range m.Messages {
+		for i := range messages {
+			if v := &messages[i]; v.Video {
+				v.FileName, v.Size, v.DurationSec = info.Name(), info.Size(), duration
+				v.MIMEType = "video/mp4"
+			}
+		}
+	}
+	return m, nil
+}
 
 func (*Engine) Version(context.Context) (string, error) { return "mock", nil }
 
@@ -107,7 +134,11 @@ func (m *Engine) login(ctx context.Context, ns string, emit func(engine.LoginEve
 		defer cancel()
 		for _, k := range steps {
 			if emit != nil {
-				emit(engine.LoginEvent{Kind: k, Data: "mock"})
+				data := "mock"
+				if k == "desktop_account" {
+					data = `["42"]`
+				}
+				emit(engine.LoginEvent{Kind: k, Data: data})
 			}
 			if k == "qr" {
 				continue
@@ -183,11 +214,24 @@ func (m *Engine) DownloadBatch(ctx context.Context, ns string, r engine.Download
 }
 
 func (m *Engine) write(ctx context.Context, a engine.DownloadItem, progress func(engine.TaskProgress)) error {
+	var src *os.File
+	if m.videoPath != "" {
+		var err error
+		src, err = os.Open(m.videoPath)
+		if err != nil {
+			return err
+		}
+		defer src.Close()
+		if info, err := src.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() != a.Task.FileSize {
+			return errors.New("模拟下载样本发生变化")
+		}
+	}
 	f, err := os.OpenFile(a.Path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
 	buf := bytes.Repeat([]byte{byte(a.Task.MsgID)}, 64<<10)
+	var lastProgress time.Time
 	for n := int64(0); n < a.Task.FileSize; {
 		size := min(int64(len(buf)), a.Task.FileSize-n)
 		if speed := m.BytesPerSecond; speed > 0 {
@@ -203,12 +247,20 @@ func (m *Engine) write(ctx context.Context, a engine.DownloadItem, progress func
 			f.Close()
 			return err
 		}
+		if src != nil {
+			if _, err = io.ReadFull(src, buf[:size]); err != nil {
+				f.Close()
+				return err
+			}
+		}
 		if _, err = f.Write(buf[:size]); err != nil {
 			f.Close()
 			return err
 		}
 		n += size
-		if progress != nil {
+		// 实机样本复制速度很高，避免每个 64 KiB 分块都触发一次 SQLite 同步写。
+		if progress != nil && (src == nil || n == a.Task.FileSize || time.Since(lastProgress) >= 250*time.Millisecond) {
+			lastProgress = time.Now()
 			progress(engine.TaskProgress{TaskID: a.Task.ID, Bytes: n})
 		}
 	}

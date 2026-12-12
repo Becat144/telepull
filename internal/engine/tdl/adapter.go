@@ -34,6 +34,7 @@ var (
 
 type Adapter struct {
 	cfg       config.Config
+	proxyMu   sync.RWMutex
 	proxy     string
 	versionMu sync.Mutex
 	checked   bool

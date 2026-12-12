@@ -71,13 +71,22 @@ func (m RawMessage) Title() string {
 	return fmt.Sprintf("Video_%d", m.MsgID)
 }
 
+// ChannelName 统一归档路径和自定义海报使用的频道目录名。
+func ChannelName(title string) (string, error) {
+	channel := sanitize(truncate(sanitize(title), 64))
+	if channel == "" || !filepath.IsLocal(channel) {
+		return "", errors.New("频道名无效")
+	}
+	return channel, nil
+}
+
 // RenderTargetPath 只生成路径，不访问文件系统。目标根目录由调用方预先授权。
 // 自定义模板只定义文件名，末尾的 {ext} 可带点或省略，扩展名自动补全。
 func RenderTargetPath(o PathOptions) (string, error) {
 	m := o.Message
-	channel := sanitize(truncate(sanitize(o.Channel), 64))
-	if channel == "" || !filepath.IsLocal(channel) {
-		return "", errors.New("频道名无效")
+	channel, err := ChannelName(o.Channel)
+	if err != nil {
+		return "", err
 	}
 	date := o.Date
 	if date.IsZero() {

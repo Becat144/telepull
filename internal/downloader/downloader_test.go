@@ -24,6 +24,21 @@ import (
 var ctx = context.Background()
 var crash = errors.New("模拟断电")
 
+func TestProbePublish(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, "poster.jpg"), []byte("保留"), 0600))
+	method, err := ProbePublish(dir)
+	must(t, err)
+	if method != "RENAME_NOREPLACE" && method != "link+unlink" {
+		t.Fatal(method)
+	}
+	files, err := os.ReadDir(dir)
+	must(t, err)
+	if len(files) != 1 || files[0].Name() != "poster.jpg" {
+		t.Fatal(files)
+	}
+}
+
 func must(t *testing.T, e error) {
 	t.Helper()
 	if e != nil {

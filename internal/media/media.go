@@ -6,7 +6,9 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"image"
 	"image/jpeg"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -95,6 +97,13 @@ func writeXML(path string, v nfo) error {
 	})
 }
 
+// SaveChannelPoster 将已解码的图片统一转为 JPEG，沿用媒体文件的原子替换流程。
+func SaveChannelPoster(dir string, img image.Image) error {
+	return atomic(filepath.Join(dir, "poster.jpg"), func(f *os.File) error {
+		return jpeg.Encode(f, img, &jpeg.Options{Quality: 90})
+	})
+}
+
 func (g *Generator) frame(ctx context.Context, video, out string, at float64) error {
 	if g.discovery != nil {
 		return g.discovery
@@ -116,6 +125,30 @@ func (g *Generator) frame(ctx context.Context, video, out string, at float64) er
 	})
 }
 
+// 不支持硬链接的共享目录使用排他创建，已有总海报始终保留。
+func copyPosterExclusive(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if err == nil {
+		err = out.Sync()
+	}
+	if err = errors.Join(err, out.Close()); err != nil {
+		_ = os.Remove(dst)
+	}
+	return err
+}
+
 func (g *Generator) GenerateAssets(ctx context.Context, a store.Task, s store.Source) Result {
 	path := a.FinalPath
 	stem := strings.TrimSuffix(path, filepath.Ext(path))
@@ -123,6 +156,9 @@ func (g *Generator) GenerateAssets(ctx context.Context, a store.Task, s store.So
 	raw := ruleengine.RawMessage{MsgID: a.MsgID, Caption: a.Caption, FileName: a.FileName}
 	date := time.Unix(a.MsgDate, 0).UTC()
 	v := nfo{XMLName: xml.Name{Local: "movie"}, Title: raw.Title(), Plot: a.Caption, Outline: strings.SplitN(a.Caption, "\n", 2)[0], Year: date.Year(), Premiered: date.Format(time.DateOnly), Studio: s.Title, Runtime: int(math.Ceil(a.DurationSec / 60)), Tags: raw.Hashtags(), ID: uniqueID{"telegram", true, fmt.Sprintf("%s:%d", a.PeerKey, a.MsgID)}}
+	if a.PartTotal > 1 {
+		v.Title += fmt.Sprintf(" (P%02d/%02d)", a.PartIndex, a.PartTotal)
+	}
 	var meta, cover error
 	poster := stem + "-poster.jpg"
 	switch s.MediaMode {
@@ -154,7 +190,7 @@ func (g *Generator) GenerateAssets(ctx context.Context, a store.Task, s store.So
 		// 频道封面只创建一次，保留管理员后来更换的图片。
 		rootPoster := filepath.Join(filepath.Dir(dir), "poster.jpg")
 		if e := os.Link(poster, rootPoster); e != nil && !errors.Is(e, os.ErrExist) {
-			cover = e
+			cover = copyPosterExclusive(poster, rootPoster)
 		}
 	}
 	return Result{meta == nil, cover == nil, errors.Join(meta, cover)}

@@ -11,6 +11,35 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
+func TestConcurrentInitialPoll(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	src := store.Source{AccountID: 42, PeerKey: "channel:1", Enabled: true}
+	if err = db.Write(ctx, func(tx *store.Tx) error { return tx.SaveSource(&src) }); err != nil {
+		t.Fatal(err)
+	}
+	m := mock.New()
+	s, err := engine.NewSessions(ctx, m, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 在手动请求读取快照后模拟后台轮询先完成初始化。
+	m.ExportHook = func(ctx context.Context, _ string, _ engine.ExportRequest) (engine.ExportResult, error) {
+		err := db.Write(ctx, func(tx *store.Tx) error { return tx.PollAt(src.ID, 4, time.Now().Unix()) })
+		return engine.ExportResult{Messages: m.Messages[src.PeerKey][3:]}, err
+	}
+	if err = New(db, s).TriggerNow(ctx, src.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.PendingCount(); err != nil || n != 0 {
+		t.Fatal("重复轮询错误入队", n, err)
+	}
+}
+
 func TestF07EmptyFirstVideoLagAndExpiry(t *testing.T) {
 	ctx := context.Background()
 	db, e := store.Open(filepath.Join(t.TempDir(), "p.db"))
@@ -52,7 +81,16 @@ func TestF07EmptyFirstVideoLagAndExpiry(t *testing.T) {
 		t.Fatal(g)
 	}
 	now = now.Add(16 * time.Second)
-	poll()
+	// 手动检查的来源即使没有开启自动轮询，也不能把尾部合集永久留在缓冲区。
+	p.Start(ctx)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if n, _ := db.PendingCount(); n > 0 {
+			break
+		}
+		time.Sleep(time.Millisecond * 10)
+	}
+	p.Stop()
 	rows, e := db.Tasks("pending", 10)
 	if e != nil || len(rows) != 1 || rows[0].MsgID != 1 {
 		t.Fatal(rows, e)

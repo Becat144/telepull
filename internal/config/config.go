@@ -20,6 +20,8 @@ type Config struct {
 	DefaultTarget              string
 	ServicePort                int
 	AppEnv, TDLBin, EngineMode string
+	TLSCertFile, TLSKeyFile    string
+	TLSAutoSelfSigned          bool
 	SecretKey                  []byte `json:"-"`
 }
 
@@ -32,11 +34,21 @@ func envOr(name, fallback string) string {
 
 func Load() (Config, error) {
 	c := Config{
-		PkgVar:     os.Getenv("TRIM_PKGVAR"),
-		AppEnv:     envOr("APP_ENV", "production"),
-		EngineMode: envOr("ENGINE_MODE", "tdl"),
-		TDLBin:     envOr("TDL_BIN", "tdl"),
+		PkgVar:      os.Getenv("TRIM_PKGVAR"),
+		AppEnv:      envOr("APP_ENV", "production"),
+		EngineMode:  envOr("ENGINE_MODE", "tdl"),
+		TDLBin:      envOr("TDL_BIN", "tdl"),
+		TLSCertFile: os.Getenv("TLS_CERT_FILE"),
+		TLSKeyFile:  os.Getenv("TLS_KEY_FILE"),
 	}
+	auto, err := strconv.ParseBool(envOr("TLS_AUTO_SELF_SIGNED", "false"))
+	if err != nil {
+		return Config{}, errors.New("TLS_AUTO_SELF_SIGNED 必须为布尔值")
+	}
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		return Config{}, errors.New("TLS_CERT_FILE 和 TLS_KEY_FILE 必须同时提供")
+	}
+	c.TLSAutoSelfSigned = auto
 	if c.AppEnv != "production" && c.AppEnv != "development" {
 		return Config{}, errors.New("APP_ENV 必须为 production 或 development")
 	}

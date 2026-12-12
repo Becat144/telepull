@@ -15,11 +15,38 @@ import (
 func env(t *testing.T) string {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "state")
-	for _, name := range []string{"APP_ENV", "TRIM_DATA_SHARE_PATHS", "TRIM_SERVICE_PORT", "TDL_BIN", "ENGINE_MODE"} {
+	for _, name := range []string{"APP_ENV", "TRIM_DATA_SHARE_PATHS", "TRIM_SERVICE_PORT", "TDL_BIN", "ENGINE_MODE", "TLS_CERT_FILE", "TLS_KEY_FILE", "TLS_AUTO_SELF_SIGNED"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("TRIM_PKGVAR", root)
 	return root
+}
+
+func TestLoadTLS(t *testing.T) {
+	root := env(t)
+	c := mustLoad(t)
+	if c.TLSAutoSelfSigned || c.TLSCertFile != "" || c.TLSKeyFile != "" {
+		t.Fatal("默认不启用 TLS")
+	}
+	t.Setenv("TLS_AUTO_SELF_SIGNED", "true")
+	if !mustLoad(t).TLSAutoSelfSigned {
+		t.Fatal("未启用自签证书")
+	}
+	t.Setenv("TLS_AUTO_SELF_SIGNED", "invalid")
+	if _, err := Load(); err == nil {
+		t.Fatal("接受了无效布尔值")
+	}
+	t.Setenv("TLS_AUTO_SELF_SIGNED", "0")
+	cert, key := filepath.Join(root, "tls.crt"), filepath.Join(root, "tls.key")
+	t.Setenv("TLS_CERT_FILE", cert)
+	if _, err := Load(); err == nil {
+		t.Fatal("缺少密钥时不能按 HTTP 启动")
+	}
+	t.Setenv("TLS_KEY_FILE", key)
+	c = mustLoad(t)
+	if c.TLSCertFile != cert || c.TLSKeyFile != key || c.TLSAutoSelfSigned {
+		t.Fatal("未读到证书路径")
+	}
 }
 
 func mustLoad(t *testing.T) Config {

@@ -1,0 +1,318 @@
+// Package server 提供管理接口、会话隔离和内嵌管理台。
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/auth"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/downloader"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/poller"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/scanner"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
+)
+
+var Version = "0.3.0"
+
+type M = map[string]any
+
+type Server struct {
+	cfg     config.Config
+	db      *store.Store
+	auth    *auth.Manager
+	api     engine.TelegramEngine
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	handler http.Handler
+	frames  atomic.Value
+	hub     hub
+	speed   atomic.Int64
+	offline engine.Scheduler
+	recheck chan *engine.Sessions
+	// 每次切换账号先停用旧工作组，再创建绑定到新命名空间的调度器。
+	mu                                   sync.RWMutex
+	settings                             Settings
+	sessions                             *engine.Sessions
+	poller                               *poller.Poller
+	scanner                              *scanner.Scanner
+	dl                                   *downloader.Downloader
+	stop                                 context.CancelFunc
+	workers                              sync.WaitGroup
+	dual, downloadOnline, reloadDL       bool
+	proxy, version, ffmpeg, sessionError string
+	flow                                 *loginFlow
+}
+
+func New(parent context.Context, c config.Config, db *store.Store, api engine.TelegramEngine) (*Server, error) {
+	a, e := auth.New(db, c.SecretKey)
+	if e != nil {
+		return nil, e
+	}
+	ctx, cancel := context.WithCancel(parent)
+	s := &Server{cfg: c, db: db, api: api, auth: a, ctx: ctx, cancel: cancel, recheck: make(chan *engine.Sessions, 1)}
+	s.hub.clients = make(map[*clientWS]bool)
+	if e = s.loadSettings(); e != nil {
+		cancel()
+		return nil, e
+	}
+	s.version, e = api.Version(ctx)
+	if e != nil {
+		s.audit("engine", e)
+		s.version = ""
+	}
+	s.ffmpeg = ffmpegVersion(ctx, s.settings.FFmpegPath)
+	s.configure(nil)
+	if e = s.dl.RecoverOnStartup(ctx); e != nil {
+		cancel()
+		return nil, e
+	}
+	s.bind()
+	s.handler = s.routes()
+	s.wg.Add(2)
+	go func() { defer s.wg.Done(); s.monitor() }()
+	go func() { defer s.wg.Done(); s.watchAuth() }()
+	return s, nil
+}
+
+func (s *Server) Close() {
+	s.cancel()
+	s.hub.disconnect("")
+	s.mu.Lock()
+	if s.flow != nil {
+		s.flow.cancel()
+	}
+	s.stopWorkers()
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "same-origin")
+	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	w.Header().Set("Cache-Control", "no-store")
+	s.frames.Load().(http.Handler).ServeHTTP(w, r)
+}
+
+func (s *Server) routes() http.Handler {
+	root, private, queue := http.NewServeMux(), http.NewServeMux(), http.NewServeMux()
+	root.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, M{"version": Version, "engine_mode": s.api.Mode(), "engine_ready": s.version != ""}, nil)
+	})
+	root.HandleFunc("GET /api/auth/status", s.status)
+	root.HandleFunc("POST /api/auth/setup", s.setup)
+	root.HandleFunc("POST /api/auth/login", s.login)
+	private.HandleFunc("POST /api/auth/logout", s.logout)
+	private.HandleFunc("POST /api/auth/logout-all", s.logout)
+	private.HandleFunc("POST /api/auth/password", s.logout)
+	private.HandleFunc("GET /api/dashboard", s.dashboard)
+	private.HandleFunc("GET /api/settings", s.getSettings)
+	private.HandleFunc("PUT /api/settings", s.putSettings)
+	private.HandleFunc("GET /api/logs", s.logs)
+	private.HandleFunc("GET /api/logs/export", s.logs)
+	s.registerTelegram(private)
+	s.registerQueue(queue)
+	private.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		queue.ServeHTTP(w, r)
+	}))
+	root.Handle("/api/", s.auth.Require(private))
+	root.Handle("/api", s.auth.Require(http.NotFoundHandler()))
+	root.Handle("/ws", s.auth.Require(http.HandlerFunc(s.socket)))
+	root.HandleFunc("/", spa)
+	return auth.CSRF(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" && r.Method != "HEAD" {
+			rec := &writeResult{ResponseWriter: w, status: 200}
+			w = rec
+			defer func() {
+				// 只记录路由名，禁止记录凭据、查询串或请求正文。
+				if _, pattern := root.Handler(r); pattern != "" && pattern != "/" {
+					if pattern == "/api/" {
+						_, pattern = private.Handler(r)
+						if pattern == "/" {
+							_, pattern = queue.Handler(r)
+						}
+					}
+					if pattern != "" && pattern != "/" {
+						if rec.status >= 400 {
+							s.audit(pattern, fmt.Errorf("请求失败，HTTP %d", rec.status))
+						} else {
+							s.audit(pattern, nil)
+						}
+					}
+				}
+			}()
+		}
+		root.ServeHTTP(w, r)
+	}))
+}
+
+type writeResult struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *writeResult) WriteHeader(code int) { w.status = code; w.ResponseWriter.WriteHeader(code) }
+
+func secure(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
+func decode(r *http.Request, v any) error {
+	d := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	d.DisallowUnknownFields()
+	if e := d.Decode(v); e != nil {
+		return errors.New("请求正文无效，请检查字段和类型")
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("仅允许一个 JSON 对象")
+	}
+	return nil
+}
+
+func fail(w http.ResponseWriter, status int, e error) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(M{"error": redact.RedactString(e.Error())})
+}
+
+func respond(w http.ResponseWriter, data any, e error) {
+	if e != nil {
+		fail(w, 400, e)
+		return
+	}
+	if data == nil {
+		data = M{"ok": true}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func (s *Server) missing() bool {
+	_, e := s.db.Setting("admin_password_hash")
+	return errors.Is(e, sql.ErrNoRows)
+}
+
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	missing := s.missing()
+	logged := false
+	if cookie, e := r.Cookie(auth.CookieName); e == nil {
+		_, e = s.auth.Verify(cookie.Value)
+		logged = e == nil
+	}
+	respond(w, M{"authenticated": logged, "setup_required": missing, "setup_allowed": s.cfg.SetupAllowed(!missing), "transport_secure": secure(r)}, nil)
+}
+
+type credentials struct {
+	Password string `json:"password"`
+}
+
+func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.SetupAllowed(!s.missing()) {
+		fail(w, 403, config.ErrSetupRequired)
+		return
+	}
+	var v credentials
+	if e := decode(r, &v); e != nil {
+		fail(w, 400, e)
+		return
+	}
+	if e := s.auth.Initialize(r.Context(), v.Password); e != nil {
+		fail(w, 403, e)
+		return
+	}
+	respond(w, nil, nil)
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var v credentials
+	if e := decode(r, &v); e != nil {
+		fail(w, 400, e)
+		return
+	}
+	token, e := s.auth.Login(v.Password)
+	if errors.Is(e, auth.ErrLocked) {
+		fail(w, 429, e)
+		return
+	}
+	if e != nil {
+		fail(w, 401, auth.ErrCredentials)
+		return
+	}
+	var b [32]byte
+	if _, e = rand.Read(b[:]); e == nil {
+		e = s.auth.SetCookie(w, r, token)
+	}
+	if e != nil {
+		fail(w, 500, e)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: "csrf_token", Path: "/", Value: base64.RawURLEncoding.EncodeToString(b[:]), SameSite: http.SameSiteLaxMode, Secure: secure(r), MaxAge: 7 * 86400})
+	respond(w, nil, nil)
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	sid := auth.SessionID(r.Context())
+	var e error
+	switch r.URL.Path {
+	case "/api/auth/password":
+		var v struct {
+			Old string `json:"old_password"`
+			New string `json:"new_password"`
+		}
+		if e = decode(r, &v); e == nil {
+			e = s.auth.ChangePassword(r.Context(), v.Old, v.New)
+		}
+		sid = ""
+	case "/api/auth/logout-all":
+		e = s.auth.LogoutAll(r.Context())
+		sid = ""
+	case "/api/auth/logout":
+		e = s.auth.Logout(r.Context())
+	}
+	if e != nil {
+		fail(w, 400, e)
+		return
+	}
+	s.hub.disconnect(sid)
+	s.mu.RLock()
+	if s.flow != nil && (sid == "" || s.flow.owner == sid) {
+		s.flow.cancel()
+	}
+	s.mu.RUnlock()
+	w.Header().Del("Set-Cookie")
+	for _, name := range []string{auth.CookieName, "csrf_token"} {
+		http.SetCookie(w, &http.Cookie{Name: name, Value: "", MaxAge: -1, Path: "/", Secure: secure(r), HttpOnly: name == auth.CookieName, SameSite: http.SameSiteLaxMode})
+	}
+	respond(w, nil, nil)
+}
+
+func (s *Server) audit(category string, e error) {
+	v := store.AuditLog{Level: "info", Category: category, Message: "操作成功"}
+	if e != nil {
+		if errors.Is(e, context.Canceled) || errors.Is(e, store.ErrStale) {
+			return
+		}
+		v.Level = "warn"
+		v.Message = e.Error()
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+	defer cancel()
+	_ = s.db.Write(ctx, func(tx *store.Tx) error { return tx.Audit(v) })
+}

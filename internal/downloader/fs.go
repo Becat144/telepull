@@ -35,6 +35,45 @@ func linkMove(from, to string) error {
 	return os.Remove(from)
 }
 
+func noReplace(from, to string) error {
+	_, err := moveExclusive(from, to)
+	return err
+}
+
+// ProbePublish 在指定卷的私有临时目录实测发布和重名冲突，复用下载器本身的系统调用。
+func ProbePublish(dir string) (method string, err error) {
+	root, err := os.MkdirTemp(dir, ".tg-publish-*")
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(root)) }()
+	src, dst := filepath.Join(root, "stage"), filepath.Join(root, "published")
+	for _, data := range []string{"first", "second"} {
+		f, e := os.OpenFile(src, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if e != nil {
+			return "", e
+		}
+		_, e = f.WriteString(data)
+		if e = errors.Join(e, f.Sync(), f.Close()); e != nil {
+			return "", e
+		}
+		method, e = moveExclusive(src, dst)
+		if data == "first" && e != nil {
+			return method, e
+		}
+		if data == "second" && !errors.Is(e, os.ErrExist) {
+			return method, errors.New("发布时未正确拒绝同名文件")
+		}
+		if e = syncDir(root); e != nil {
+			return method, e
+		}
+	}
+	if b, e := os.ReadFile(dst); e != nil || string(b) != "first" {
+		return method, errors.New("重名冲突后原文件内容变化")
+	}
+	return method, nil
+}
+
 func (d *Downloader) volume(p string) (Volume, error) {
 	if d.Hooks.Space != nil {
 		return d.Hooks.Space(p)

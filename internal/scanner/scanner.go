@@ -34,7 +34,17 @@ type Request struct {
 
 type snapshot struct {
 	Request
-	Rule ruleengine.Rule
+	Rule    ruleengine.Rule
+	Skipped map[ruleengine.SkipReason]int64
+}
+
+// SkipReasons 从和扫描游标同一事务提交的快照读取累计分布，旧作业可能没有统计。
+func SkipReasons(j store.ScanJob) map[ruleengine.SkipReason]int64 {
+	var p snapshot
+	if json.Unmarshal([]byte(j.ParamsJSON), &p) != nil || p.Skipped == nil {
+		return map[ruleengine.SkipReason]int64{}
+	}
+	return p.Skipped
 }
 
 type Preview struct {
@@ -47,6 +57,9 @@ func (s *Scanner) prepare(ctx context.Context, r Request) (snapshot, store.Sourc
 	a, e := s.DB.Source(r.SourceID)
 	if e != nil {
 		return snapshot{}, a, e
+	}
+	if a.Deleted {
+		return snapshot{}, a, errors.New("请先重新添加该订阅源")
 	}
 	rule, e := s.Rule.WithOverrides([]byte(a.FilterRulesJSON))
 	if e != nil {
@@ -89,7 +102,7 @@ func (s *Scanner) prepare(ctx context.Context, r Request) (snapshot, store.Sourc
 	default:
 		return snapshot{}, a, errors.New("扫描模式无效")
 	}
-	return snapshot{r, rule}, a, nil
+	return snapshot{Request: r, Rule: rule}, a, nil
 }
 
 func (s *Scanner) StartScan(ctx context.Context, r Request) (int64, error) {
@@ -105,7 +118,16 @@ func (s *Scanner) StartScan(ctx context.Context, r Request) (int64, error) {
 	if p.ToID < p.FromID {
 		j.Status = "completed"
 	}
-	e = s.DB.Write(ctx, func(tx *store.Tx) error { return tx.SaveScanJob(&j) })
+	e = s.DB.Write(ctx, func(tx *store.Tx) error {
+		a, err := tx.Source(r.SourceID)
+		if err != nil {
+			return err
+		}
+		if a.Deleted {
+			return store.ErrStale
+		}
+		return tx.SaveScanJob(&j)
+	})
 	return j.ID, e
 }
 
@@ -161,6 +183,12 @@ func (s *Scanner) change(ctx context.Context, id int64, to string) error {
 			}
 		}
 		j.Status = to
+		if to == "running" {
+			j.ErrorMsg = ""
+		}
+		if to == "running" {
+			j.ErrorMsg = ""
+		}
 		return tx.SaveScanJob(&j)
 	})
 }
@@ -234,9 +262,18 @@ func (s *Scanner) Step(ctx context.Context, id int64) error {
 		}
 		j.ScannedCount += m.Stats.Scanned
 		j.MatchedCount += m.Stats.Matched
-		for _, n := range m.Stats.Skipped {
-			j.SkippedCount += n
+		if p.Skipped == nil {
+			p.Skipped = make(map[ruleengine.SkipReason]int64)
 		}
+		for reason, n := range m.Stats.Skipped {
+			j.SkippedCount += n
+			p.Skipped[reason] += n
+		}
+		b, e := json.Marshal(p)
+		if e != nil {
+			return e
+		}
+		j.ParamsJSON = string(b)
 		return tx.SaveScanJob(&j)
 	})
 }

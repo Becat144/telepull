@@ -171,6 +171,8 @@ CREATE INDEX idx_task_queue ON download_tasks(status,priority DESC,created_at AS
 CREATE UNIQUE INDEX uq_active_download ON download_tasks(account_id,peer_key,msg_id) WHERE ` + active + `;
 CREATE INDEX idx_active_file_uid ON download_tasks(account_id,tg_file_unique_id) WHERE ` + active + `;
 CREATE INDEX idx_downloaded_uid ON downloaded_index(account_id,tg_file_unique_id);
+`, `
+ALTER TABLE sources ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
 `}
 
 func (s *Store) Migrate() error {

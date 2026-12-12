@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,9 +43,10 @@ type Manager struct {
 	key []byte
 	now func() time.Time
 	// 单管理员全局计数，串行检查防止并发请求越过锁定阈值。
-	loginMu     sync.Mutex
-	failures    int
-	lockedUntil time.Time
+	loginMu      sync.Mutex
+	failures     int
+	lockedUntil  time.Time
+	loginVersion int64
 }
 
 func New(db *store.Store, secret []byte) (*Manager, error) {
@@ -140,16 +142,66 @@ func (m *Manager) ChangePassword(ctx context.Context, old, password string) erro
 
 func (m *Manager) LogoutAll(ctx context.Context) error { return m.db.Write(ctx, bump) }
 
+func revocationKey(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return "revoked:" + base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// 同一会话的滑动续签沿用会话编号，只保存摘要，最长保留到绝对过期时间。
+func (m *Manager) Logout(ctx context.Context) error {
+	id := SessionID(ctx)
+	if id == "" {
+		return ErrSession
+	}
+	return m.db.Write(ctx, func(tx *store.Tx) error {
+		if err := tx.PruneRevocations(m.now().Add(-absolute).Unix()); err != nil {
+			return err
+		}
+		return tx.SaveSetting(store.Setting{Key: revocationKey(id)})
+	})
+}
+
+// ResetPassword 仅用于本机管理员恢复。密码与令牌代次在同一事务内更新。
+func (m *Manager) ResetPassword(ctx context.Context, password string) error {
+	if strings.TrimSpace(password) == "" {
+		return ErrCredentials
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return err
+	}
+	m.loginMu.Lock()
+	defer m.loginMu.Unlock()
+	err = m.db.Write(ctx, func(tx *store.Tx) error {
+		if err := tx.SaveSetting(store.Setting{Key: hashKey, Value: hash}); err != nil {
+			return err
+		}
+		if err := bump(tx); errors.Is(err, sql.ErrNoRows) {
+			return tx.SaveSetting(store.Setting{Key: versionKey, Value: "1"})
+		} else {
+			return err
+		}
+	})
+	if err == nil {
+		m.failures, m.lockedUntil = 0, time.Time{}
+	}
+	return err
+}
+
 func (m *Manager) Login(password string) (string, error) {
 	m.loginMu.Lock()
 	defer m.loginMu.Unlock()
-	if m.now().Before(m.lockedUntil) {
-		return "", ErrLocked
-	}
 	// 先读取代次，防止并发改密时旧密码签出新代次令牌。
 	v, err := version(m.db)
 	if err != nil {
 		return "", err
+	}
+	// CLI 可能在独立进程中重置密码，旧代次的锁定不能延续到新密码。
+	if m.loginVersion != v {
+		m.loginVersion, m.failures, m.lockedUntil = v, 0, time.Time{}
+	}
+	if m.now().Before(m.lockedUntil) {
+		return "", ErrLocked
 	}
 	hash, err := m.db.Setting(hashKey)
 	if err != nil {
@@ -195,6 +247,9 @@ func (m *Manager) Verify(token string) (*Claims, error) {
 		return nil, err
 	}
 	if v != c.TokenVersion {
+		return nil, ErrSession
+	}
+	if _, err = m.db.Setting(revocationKey(c.SessionID)); !errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrSession
 	}
 	return c, nil

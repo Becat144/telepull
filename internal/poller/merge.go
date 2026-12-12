@@ -33,6 +33,29 @@ func (m *Merge) Origin() string {
 	return fmt.Sprintf("poll:%d", m.Source.ID)
 }
 
+// TaskFromResult 让轮询、扫描和已清理记录的强制重下共用消息映射。
+func TaskFromResult(src store.Source, v ruleengine.RuleResult, raw string) store.Task {
+	return store.Task{
+		SourceID:       src.ID,
+		AccountID:      src.AccountID,
+		PeerKey:        src.PeerKey,
+		MsgID:          v.MsgID,
+		GroupedID:      v.GroupedID,
+		PartIndex:      int64(v.PartIndex),
+		PartTotal:      int64(v.PartTotal),
+		TGFileUniqueID: v.FileUniqueID(),
+		FileName:       v.FileName,
+		FileSize:       v.Size,
+		DurationSec:    v.DurationSec,
+		Width:          int64(v.Width),
+		Height:         int64(v.Height),
+		MIMEType:       v.MIMEType,
+		Caption:        v.Caption,
+		MsgDate:        v.Date,
+		TDLMsgJSON:     raw,
+	}
+}
+
 func (m *Merge) flush(tx *store.Tx) error {
 	if len(m.tail) == 0 {
 		return nil
@@ -51,29 +74,15 @@ func (m *Merge) flush(tx *store.Tx) error {
 		if tx == nil {
 			continue
 		}
-		a := store.Task{
-			SourceID:       m.Source.ID,
-			AccountID:      m.Source.AccountID,
-			PeerKey:        m.Source.PeerKey,
-			MsgID:          v.MsgID,
-			GroupedID:      v.GroupedID,
-			PartIndex:      int64(v.PartIndex),
-			PartTotal:      int64(v.PartTotal),
-			TGFileUniqueID: v.FileUniqueID(),
-			FileName:       v.FileName,
-			FileSize:       v.Size,
-			DurationSec:    v.DurationSec,
-			Width:          int64(v.Width),
-			Height:         int64(v.Height),
-			MIMEType:       v.MIMEType,
-			Caption:        v.Caption,
-			MsgDate:        v.Date,
-			TDLMsgJSON:     m.tail[i].JSON,
-		}
+		a := TaskFromResult(m.Source, v, m.tail[i].JSON)
 		if m.JobID != 0 {
 			a.ScanJobID = &m.JobID
 		}
-		if _, e := tx.EnqueueOrRetryTx(store.EnqueueRequest{Task: a}); e != nil && !errors.Is(e, store.ErrDuplicate) {
+		if _, e := tx.EnqueueOrRetryTx(store.EnqueueRequest{Task: a}); errors.Is(e, store.ErrDuplicate) {
+			m.Stats.Matched--
+			m.Stats.Bytes -= v.Size
+			m.Stats.Skipped["duplicate"]++
+		} else if e != nil {
 			return e
 		}
 	}

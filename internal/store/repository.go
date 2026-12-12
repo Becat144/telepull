@@ -74,7 +74,7 @@ func (r queries) Dialogs() ([]Dialog, error) {
 }
 
 func (r queries) Sources() ([]Source, error) {
-	return list[Source](r, "SELECT * FROM sources ORDER BY id")
+	return list[Source](r, "SELECT * FROM sources WHERE deleted=0 ORDER BY id")
 }
 
 func (r queries) Groups(sourceID int64) ([]MediaGroup, error) {
@@ -146,6 +146,10 @@ func (tx *Tx) DeleteSetting(key string) error {
 	return tx.exec("DELETE FROM app_settings WHERE key=?", key)
 }
 
+func (tx *Tx) PruneRevocations(before int64) error {
+	return tx.exec("DELETE FROM app_settings WHERE key GLOB 'revoked:*' AND updated_at<?", before)
+}
+
 func (tx *Tx) SaveDialog(v Dialog) error {
 	_, err := tx.db.NamedExec(`INSERT INTO tg_dialogs_cache (peer_key,peer_type,raw_peer_id,tdl_chat_arg,title,username)
  VALUES (:peer_key,:peer_type,:raw_peer_id,:tdl_chat_arg,:title,:username)
@@ -174,6 +178,7 @@ func (tx *Tx) SaveSource(v *Source) error {
     auto_watch=excluded.auto_watch,poll_interval_sec=excluded.poll_interval_sec,
     target_dir=excluded.target_dir,media_mode=excluded.media_mode,
     naming_template=excluded.naming_template,filter_rules_json=excluded.filter_rules_json,
+    deleted=0,
     updated_at=unixepoch() RETURNING id`, v)
 }
 

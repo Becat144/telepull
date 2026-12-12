@@ -21,6 +21,7 @@ type Poller struct {
 	mu       sync.Mutex
 	lag      map[int64]int64
 	cancel   context.CancelFunc
+	done     chan struct{}
 	wake     chan struct{}
 }
 
@@ -100,7 +101,14 @@ func (p *Poller) poll(ctx context.Context, id int64, k engine.Kind) error {
 		if e != nil {
 			return e
 		}
-		if cur.WatermarkInitialized != a.WatermarkInitialized || cur.LastSeenMsgID != a.LastSeenMsgID || cur.PeerKey != a.PeerKey || cur.AccountID != a.AccountID || !cur.Enabled {
+		if cur.PeerKey != a.PeerKey || cur.AccountID != a.AccountID || !cur.Enabled {
+			return store.ErrStale
+		}
+		if cur.WatermarkInitialized != a.WatermarkInitialized || cur.LastSeenMsgID != a.LastSeenMsgID {
+			// 并发轮询已提交整个窗口，无须重复处理消息或回退水位。
+			if cur.WatermarkInitialized && cur.LastSeenMsgID >= end {
+				return nil
+			}
 			return store.ErrStale
 		}
 		r, e := p.Rule.WithOverrides([]byte(cur.FilterRulesJSON))
@@ -136,11 +144,18 @@ func (p *Poller) ReloadSources() {
 
 func (p *Poller) Stop() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.cancel != nil {
-		p.cancel()
-		p.cancel = nil
+	cancel, done := p.cancel, p.done
+	p.mu.Unlock()
+	if cancel == nil {
+		return
 	}
+	cancel()
+	<-done
+	p.mu.Lock()
+	if p.done == done {
+		p.cancel, p.done = nil, nil
+	}
+	p.mu.Unlock()
 }
 
 func (p *Poller) Start(parent context.Context) {
@@ -151,7 +166,10 @@ func (p *Poller) Start(parent context.Context) {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	p.cancel = cancel
+	done := make(chan struct{})
+	p.done = done
 	go func() {
+		defer close(done)
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		for ctx.Err() == nil {
@@ -160,13 +178,17 @@ func (p *Poller) Start(parent context.Context) {
 				p.OnError(0, e)
 			}
 			for _, a := range sources {
-				if !a.Enabled || !a.AutoWatch {
+				if !a.Enabled || ctx.Err() != nil {
 					continue
 				}
-				if a.LastPolledAt == nil || p.Now().Unix()-*a.LastPolledAt >= a.PollIntervalSec {
+				// 手动轮询也需要完成本轮剩余窗口，避免中途刷新被切开的合集。
+				catchingUp := a.WatermarkInitialized && a.LastPolledAt == nil
+				if catchingUp || a.AutoWatch && (a.LastPolledAt == nil || p.Now().Unix()-*a.LastPolledAt >= a.PollIntervalSec) {
 					e = p.poll(ctx, a.ID, engine.Poll)
-				} else {
+				} else if a.LastPolledAt != nil {
 					e = p.flushExpired(ctx, a)
+				} else {
+					continue
 				}
 				if e != nil && p.OnError != nil {
 					p.OnError(a.ID, e)

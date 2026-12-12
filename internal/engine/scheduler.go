@@ -181,6 +181,14 @@ func (s *Sessions) DownloadNamespace() string { return s.downloadNS }
 
 func (s *Sessions) UserID() int64 { return s.userID }
 
+func (s *Sessions) BackoffUntil() time.Time {
+	t := s.control.BackoffUntil()
+	if d := s.download.BackoffUntil(); d.After(t) {
+		return d
+	}
+	return t
+}
+
 func (s *Sessions) Control(ctx context.Context, k Kind, fn func(context.Context, TelegramEngine, string) error) error {
 	return s.control.Do(ctx, k, func(ctx context.Context) error { return fn(ctx, s.api, "control") })
 }

@@ -17,7 +17,7 @@ import (
 )
 
 func (a *Adapter) ProbeAuth(ctx context.Context, ns string) (engine.AccountInfo, error) {
-	return a.probe(ctx, ns, a.proxy)
+	return a.probe(ctx, ns, a.Proxy())
 }
 
 func (a *Adapter) probe(ctx context.Context, ns, proxy string) (engine.AccountInfo, error) {
@@ -36,7 +36,7 @@ func (a *Adapter) probe(ctx context.Context, ns, proxy string) (engine.AccountIn
 func (a *Adapter) ListDialogs(ctx context.Context, ns string) ([]engine.Dialog, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	b, err := a.run(ctx, ns, a.proxy, nil, "chat", "ls", "-o", "json")
+	b, err := a.run(ctx, ns, a.Proxy(), nil, "chat", "ls", "-o", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +142,7 @@ func (a *Adapter) exportMessages(ctx context.Context, ns string, r engine.Export
 	}
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	raw, err := a.export(ctx, ns, a.proxy, args)
+	raw, err := a.export(ctx, ns, a.Proxy(), args)
 	if err != nil {
 		return result, err
 	}

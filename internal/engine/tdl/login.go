@@ -150,7 +150,7 @@ func (a *Adapter) login(ctx context.Context, ns string, emit func(engine.LoginEv
 		defer close(s.done)
 		defer cancel()
 		defer cleanup()
-		_, s.err = a.run(ctx, ns, a.proxy, &invocation{login: s}, args...)
+		_, s.err = a.run(ctx, ns, a.Proxy(), &invocation{login: s}, args...)
 		s.mu.Lock()
 		s.stdin = nil
 		s.pending = ""

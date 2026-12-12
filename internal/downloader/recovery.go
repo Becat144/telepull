@@ -222,6 +222,12 @@ func (d *Downloader) recoverOne(ctx context.Context, a store.Task) error {
 	for _, p := range []string{a.StagingPath, a.FinalPath, a.IntendedFinalPath} {
 		if p != "" {
 			if e = guardDir(filepath.Dir(p), s.TargetDir); e != nil {
+				// 修改来源目标后，历史归档可能已离开新目录。保留记录且不清理旧路径。
+				if a.Status == "completed" {
+					return d.DB.Write(ctx, func(tx *store.Tx) error {
+						return tx.Audit(store.AuditLog{Level: "warn", Category: "recovery", TaskID: &a.ID, Message: "历史归档不在当前目标目录或路径不可用，已跳过清理"})
+					})
+				}
 				return e
 			}
 		}

@@ -1,0 +1,90 @@
+package server
+
+import (
+	"net/http"
+	"path/filepath"
+	"time"
+
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
+)
+
+type volumeInfo struct {
+	Path    string `json:"path"`
+	Free    uint64 `json:"free"`
+	Total   uint64 `json:"total"`
+	Warning bool   `json:"warning"`
+}
+
+func (s *Server) volumes() []volumeInfo {
+	dirs := append([]string{}, s.cfg.AllowedRoots...)
+	dirs = append(dirs, filepath.Join(s.cfg.PkgVar, "tmp"))
+	seen := map[string]bool{}
+	var out []volumeInfo
+	for _, p := range dirs {
+		id, free, total, e := capacity(p)
+		if e == nil && seen[id] {
+			continue
+		}
+		if e == nil {
+			seen[id] = true
+		}
+		out = append(out, volumeInfo{p, free, total, e != nil || free <= s.settings.MinFreeMB<<20})
+	}
+	return out
+}
+
+func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	counts, e := s.db.TaskCounts()
+	if e != nil {
+		fail(w, 500, e)
+		return
+	}
+	recent, e := s.db.RecentTasks()
+	if e != nil {
+		fail(w, 500, e)
+		return
+	}
+	sources, e := s.db.Sources()
+	if e != nil {
+		fail(w, 500, e)
+		return
+	}
+	items := make([]M, 0, len(sources))
+	for _, a := range sources {
+		items = append(items, M{"id": a.ID, "title": a.Title, "enabled": a.Enabled, "auto_watch": a.AutoWatch, "poll_interval_sec": a.PollIntervalSec, "last_polled_at": a.LastPolledAt, "actual_poll_lag_sec": s.poller.ActualPollLagSec(a.ID)})
+	}
+	var flood int64
+	if s.sessions != nil {
+		if until := s.sessions.BackoffUntil(); until.After(time.Now()) {
+			flood = until.Unix()
+		}
+	}
+	paused, e := s.db.DiskPaused()
+	respond(w, M{"version": Version, "engine_mode": s.api.Mode(), "engine_ready": s.version != "", "tdl_version": s.version, "ffmpeg_version": s.ffmpeg, "telegram": s.telegramStatus(), "counts": counts, "speed_bps": s.speed.Load(), "volumes": s.volumes(), "recent": recent, "sources": items, "flood_until": flood, "disk_paused": paused}, e)
+}
+
+func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
+	limit, offset := pagination(r)
+	q := r.URL.Query().Get("q")
+	export := r.URL.Path == "/api/logs/export"
+	if export {
+		limit, offset, q = -1, 0, ""
+	}
+	rows, total, e := s.db.SearchAudit(q, limit, offset)
+	if e != nil {
+		fail(w, 500, e)
+		return
+	}
+	data := M{"items": rows, "total": total}
+	if export {
+		w.Header().Set("Content-Disposition", `attachment; filename="tg-fnos-dl-diagnostics.json"`)
+		data["version"] = Version
+		data["engine_mode"] = s.api.Mode()
+		data["engine_version"] = s.version
+		data["generated_at"] = time.Now().UTC().Format(time.RFC3339)
+		data["counts"], e = s.db.TaskCounts()
+	}
+	respond(w, redact.RedactMap(data), e)
+}

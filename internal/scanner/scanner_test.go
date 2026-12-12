@@ -119,7 +119,7 @@ func TestF07Pressure50000(t *testing.T) {
 	}
 	j, e = s.DB.ScanJob(id)
 	check(t, e)
-	if j.Status != "completed" || j.ScannedCount != 50000 || j.MatchedCount != 200 {
+	if j.Status != "completed" || j.ScannedCount != 50000 || j.MatchedCount != 200 || SkipReasons(j)[ruleengine.SkipNotVideo] != 49800 {
 		t.Fatal(j)
 	}
 }

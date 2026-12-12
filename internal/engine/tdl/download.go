@@ -120,7 +120,7 @@ func (a *Adapter) DownloadBatch(ctx context.Context, ns string, req engine.Downl
 	}
 	failed := map[string]bool{}
 	done := make(chan error, 1)
-	go func() { _, e := a.run(ctx, ns, a.proxy, &invocation{failed: failed}, args...); done <- e }()
+	go func() { _, e := a.run(ctx, ns, a.Proxy(), &invocation{failed: failed}, args...); done <- e }()
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	for {

@@ -42,7 +42,7 @@ func TestPoolsAndMigration(t *testing.T) {
 			c, err := db.Conn(ctx)
 			check(t, err)
 			held = append(held, c)
-			for name, want := range map[string]string{"foreign_keys": "1", "journal_mode": "wal", "synchronous": "2", "busy_timeout": "5000", "user_version": "1"} {
+			for name, want := range map[string]string{"foreign_keys": "1", "journal_mode": "wal", "synchronous": "2", "busy_timeout": "5000", "user_version": fmt.Sprint(len(migrations))} {
 				var got string
 				check(t, c.QueryRowContext(ctx, "PRAGMA "+name).Scan(&got))
 				if got != want {

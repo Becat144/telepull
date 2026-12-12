@@ -39,6 +39,31 @@ func TestDualDemo(t *testing.T) {
 	}
 }
 
+func TestVideoFixture(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "movie.mp4")
+	const sample = "MP4 样本"
+	if err := os.WriteFile(path, []byte(sample), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewWithVideo(path, 12.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := m.Messages["channel:1"][1]
+	if msg.Size != int64(len(sample)) || msg.DurationSec != 12.5 || msg.FileName != "movie.mp4" {
+		t.Fatal(msg)
+	}
+	item := engine.DownloadItem{Task: store.Task{ID: 1, FileSize: msg.Size}, Path: filepath.Join(dir, "1_2")}
+	r, err := m.DownloadBatch(context.Background(), "control", engine.DownloadBatchRequest{Items: []engine.DownloadItem{item}}, nil)
+	if err != nil || len(r.CompletedTaskIDs) != 1 {
+		t.Fatal(err, r)
+	}
+	if b, err := os.ReadFile(item.Path); err != nil || string(b) != sample {
+		t.Fatal(err, string(b))
+	}
+}
+
 func TestAccountBinding(t *testing.T) {
 	ctx := context.Background()
 	db, e := store.Open(filepath.Join(t.TempDir(), "db"))

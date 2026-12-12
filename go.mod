@@ -5,6 +5,7 @@ go 1.22
 require (
 	github.com/creack/pty v1.1.24
 	github.com/golang-jwt/jwt/v5 v5.2.2
+	github.com/gorilla/websocket v1.5.3
 	github.com/jmoiron/sqlx v1.4.0
 	golang.org/x/crypto v0.33.0
 	golang.org/x/sys v0.30.0

@@ -19,6 +19,31 @@ import (
 
 const telegramDC = "149.154.167.51:443"
 
+func ValidateProxy(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	_, err := parseProxy(raw)
+	return err
+}
+
+// 每个子进程读取一次快照，修改代理不打断运行中的传输。
+func (a *Adapter) SetProxy(raw string) error {
+	if err := ValidateProxy(raw); err != nil {
+		return err
+	}
+	a.proxyMu.Lock()
+	a.proxy = raw
+	a.proxyMu.Unlock()
+	return nil
+}
+
+func (a *Adapter) Proxy() string {
+	a.proxyMu.RLock()
+	defer a.proxyMu.RUnlock()
+	return a.proxy
+}
+
 func parseProxy(raw string) (*url.URL, error) {
 	invalid := errors.New("代理地址无效，请指定协议、主机和端口")
 	u, err := url.Parse(raw)
@@ -39,13 +64,30 @@ func parseProxy(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// 直连跳过代理握手，只检测数据中心和当前授权会话，不能沿用旧代理。
+func (a *Adapter) testDirect(ctx context.Context, ns, address string) (engine.ProxyTestResult, error) {
+	start := time.Now()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	if err != nil {
+		return engine.ProxyTestResult{}, errors.New("无法直连 Telegram 数据中心")
+	}
+	result := engine.ProxyTestResult{DCOK: true, RTT: time.Since(start)}
+	conn.Close()
+	account, err := a.probe(ctx, ns, "")
+	result.RPCOK = err == nil && account.Online
+	return result, err
+}
+
 func (a *Adapter) TestProxy(ctx context.Context, raw, ns string) (result engine.ProxyTestResult, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if raw == "" {
+		return a.testDirect(ctx, ns, telegramDC)
+	}
 	u, err := parseProxy(raw)
 	if err != nil {
 		return result, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", u.Host)
 	if err != nil {
 		return result, errors.New("代理主机连接失败")

@@ -97,6 +97,21 @@ func TestRecoveryArtifacts(t *testing.T) {
 	}
 }
 
+func TestRecoveryAfterTargetChange(t *testing.T) {
+	f := setup(t, 1)
+	must(t, f.RunOnce(ctx))
+	before := f.completed(1)
+	s, e := f.DB.Source(1)
+	must(t, e)
+	s.TargetDir = filepath.Join(f.dir, "新目录")
+	must(t, os.Mkdir(s.TargetDir, 0700))
+	must(t, f.DB.Write(ctx, func(tx *store.Tx) error { return tx.SaveSource(&s) }))
+	f.restart()
+	if after := f.completed(1); after.FinalPath != before.FinalPath {
+		t.Fatal("迁移后错误修改了历史归档", after)
+	}
+}
+
 func TestSoftPauseAndFlood(t *testing.T) {
 	f := setup(t, 2)
 	f.m.DownloadHook = func(c context.Context, _ string, _ engine.DownloadBatchRequest, _ func(engine.TaskProgress)) (engine.DownloadBatchResult, error) {

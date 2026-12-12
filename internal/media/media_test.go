@@ -19,7 +19,7 @@ func TestNFOAndFallback(t *testing.T) {
 		if e := os.MkdirAll(dir, 0700); e != nil {
 			t.Fatal(e)
 		}
-		a := store.Task{FinalPath: filepath.Join(dir, "v.mp4"), Caption: "a & b\n#甲 #乙", MsgDate: 1767225600, SeasonYear: 2026, EpisodeNum: 5, PeerKey: "channel:1", MsgID: 2}
+		a := store.Task{FinalPath: filepath.Join(dir, "v.mp4"), Caption: "a & b\n#甲 #乙", MsgDate: 1767225600, SeasonYear: 2026, EpisodeNum: 5, PeerKey: "channel:1", MsgID: 2, PartIndex: 1, PartTotal: 3}
 		if e := os.WriteFile(a.FinalPath, []byte("无效视频"), 0600); e != nil {
 			t.Fatal(e)
 		}
@@ -29,7 +29,7 @@ func TestNFOAndFallback(t *testing.T) {
 		if e != nil || !v.NFO || v.Poster || v.Warning == nil {
 			t.Fatal(v, e)
 		}
-		tags := []string{"a &amp; b", "<tag>甲</tag>", "<tag>乙</tag>", "<uniqueid type=\"telegram\" default=\"true\">channel:1:2"}
+		tags := []string{"<title>a &amp; b (P01/03)</title>", "<tag>甲</tag>", "<tag>乙</tag>", "<uniqueid type=\"telegram\" default=\"true\">channel:1:2"}
 		if mode == "tvshow" {
 			tags = append(tags, "<season>2026</season>", "<episode>5</episode>", "<aired>2026-01-01")
 			if _, e = os.Stat(filepath.Join(dir, "..", "tvshow.nfo")); e != nil {
@@ -40,6 +40,22 @@ func TestNFOAndFallback(t *testing.T) {
 			if !strings.Contains(string(b), s) {
 				t.Fatal(string(b))
 			}
+		}
+	}
+}
+
+func TestCopyPosterExclusive(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "thumb.jpg"), filepath.Join(dir, "poster.jpg")
+	for _, content := range []string{"首张", "第二张"} {
+		if err := os.WriteFile(src, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyPosterExclusive(src, dst); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(dst); err != nil || string(b) != "首张" {
+			t.Fatal("图片丢失或被覆盖", err)
 		}
 	}
 }

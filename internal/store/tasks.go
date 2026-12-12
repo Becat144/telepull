@@ -52,16 +52,19 @@ func (tx *Tx) EnqueueOrRetryTx(req EnqueueRequest) (int64, error) {
 		}
 	} else {
 		a.ID = 0
-		src, err := tx.Source(a.SourceID)
-		if err != nil {
-			return 0, err
-		}
-		if a.AccountID != src.AccountID || a.PeerKey != src.PeerKey {
-			return 0, errors.New("消息与来源的账号或对话不一致")
-		}
+	}
+	src, err := tx.Source(a.SourceID)
+	if err != nil {
+		return 0, err
+	}
+	if src.Deleted {
+		return 0, errors.New("请先重新添加该订阅源")
+	}
+	if a.AccountID != src.AccountID || a.PeerKey != src.PeerKey {
+		return 0, errors.New("消息与来源的账号或对话不一致")
 	}
 	var dup bool
-	err := tx.db.Get(&dup, `SELECT
+	err = tx.db.Get(&dup, `SELECT
  (NOT ? AND EXISTS(SELECT 1 FROM downloaded_index WHERE account_id=? AND peer_key=? AND msg_id=?))
  OR EXISTS(SELECT 1 FROM download_tasks WHERE account_id=? AND peer_key=? AND msg_id=? AND `+active+`)`,
 		req.ForceRedownload, a.AccountID, a.PeerKey, a.MsgID, a.AccountID, a.PeerKey, a.MsgID)
