@@ -1,0 +1,243 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
+)
+
+var (
+	ErrDuplicate = errors.New("消息或文件已下载或正在队列中")
+	ErrStale     = errors.New("任务状态、代次或批次已变化")
+)
+
+type EnqueueRequest struct {
+	Task                 Task
+	RetryID              int64
+	ForceRedownload      bool
+	AllowCrossChannelDup bool
+	// 仅在调用方重新核验产物完整性后设置。
+	ReuseVerified bool
+	VerifiedFence Fence
+}
+
+func (s *Store) EnqueueOrRetryTx(ctx context.Context, req EnqueueRequest) (int64, error) {
+	var id int64
+	err := s.Write(ctx, func(tx *Tx) error {
+		var err error
+		id, err = tx.EnqueueOrRetryTx(req)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// EnqueueOrRetryTx 允许与合集缓冲、水位和扫描游标一起提交。
+// 重试一律以数据库记录为准，不能由调用方改写账号、消息或文件指纹。
+func (tx *Tx) EnqueueOrRetryTx(req EnqueueRequest) (int64, error) {
+	a := req.Task
+	if req.RetryID != 0 {
+		var err error
+		a, err = tx.Task(req.RetryID)
+		if err != nil {
+			return 0, err
+		}
+		if a.Status != "failed" {
+			return 0, ErrStale
+		}
+	} else {
+		a.ID = 0
+		src, err := tx.Source(a.SourceID)
+		if err != nil {
+			return 0, err
+		}
+		if a.AccountID != src.AccountID || a.PeerKey != src.PeerKey {
+			return 0, errors.New("消息与来源的账号或对话不一致")
+		}
+	}
+	var dup bool
+	err := tx.db.Get(&dup, `SELECT
+ (NOT ? AND EXISTS(SELECT 1 FROM downloaded_index WHERE account_id=? AND peer_key=? AND msg_id=?))
+ OR EXISTS(SELECT 1 FROM download_tasks WHERE account_id=? AND peer_key=? AND msg_id=? AND `+active+`)`,
+		req.ForceRedownload, a.AccountID, a.PeerKey, a.MsgID, a.AccountID, a.PeerKey, a.MsgID)
+	if err != nil {
+		return 0, err
+	}
+	if dup {
+		return 0, ErrDuplicate
+	}
+	if !req.AllowCrossChannelDup && a.TGFileUniqueID != "" {
+		// 强制重下仅跳过自身的永久记录，其余同指纹记录仍然参与判定。
+		err = tx.db.Get(&dup, `SELECT EXISTS(SELECT 1 FROM downloaded_index WHERE account_id=? AND tg_file_unique_id=?
+ AND NOT (? AND peer_key=? AND msg_id=?))
+ OR EXISTS(SELECT 1 FROM download_tasks WHERE account_id=? AND tg_file_unique_id=? AND `+active+`)`,
+			a.AccountID, a.TGFileUniqueID, req.ForceRedownload, a.PeerKey, a.MsgID, a.AccountID, a.TGFileUniqueID)
+		if err != nil {
+			return 0, err
+		}
+		if dup {
+			return 0, ErrDuplicate
+		}
+	}
+	if req.RetryID == 0 {
+		err = tx.saveID(&a.ID, `INSERT INTO download_tasks(account_id,source_id,scan_job_id,peer_key,msg_id,grouped_id,
+ part_index,part_total,tg_file_unique_id,file_name,file_size,duration_sec,width,height,mime_type,
+ caption,msg_date,tdl_msg_json,priority,status)
+ VALUES(:account_id,:source_id,:scan_job_id,:peer_key,:msg_id,:grouped_id,:part_index,:part_total,
+ :tg_file_unique_id,:file_name,:file_size,:duration_sec,:width,:height,:mime_type,:caption,:msg_date,
+ :tdl_msg_json,:priority,'pending') RETURNING id`, a)
+	} else {
+		update := `status='pending',batch_id=NULL,download_verified_at=NULL,verified_size=0,verified_sha256='',
+ downloaded_bytes=0,publish_state='',intended_final_path='',staging_path='',final_path='',nfo_generated=0,poster_generated=0`
+		if req.ReuseVerified && a.DownloadVerifiedAt != nil {
+			if req.VerifiedFence != a.Fence() {
+				return 0, ErrStale
+			}
+			update = "status='moving',attempt_id=attempt_id+1"
+		}
+		err = tx.exec("UPDATE download_tasks SET "+update+",retry_count=retry_count+1,error_code='',error_msg='',pause_reason='none' WHERE id=?", a.ID)
+	}
+	return a.ID, err
+}
+
+// Fence 固定事件产生时的任务、代次和批次，未组批时 BatchID 为 0。
+type Fence struct{ ID, AttemptID, BatchID int64 }
+
+func (a Task) Fence() Fence {
+	f := Fence{ID: a.ID, AttemptID: a.AttemptID}
+	if a.BatchID != nil {
+		f.BatchID = *a.BatchID
+	}
+	return f
+}
+
+func (tx *Tx) StartTask(id, batchID int64) (Fence, error) {
+	var attempt int64
+	err := tx.db.Get(&attempt, `UPDATE download_tasks SET status='downloading',batch_id=?,attempt_id=attempt_id+1,downloaded_bytes=0
+ WHERE id=? AND status='pending' AND EXISTS(SELECT 1 FROM download_batches WHERE id=? AND status='running') RETURNING attempt_id`, batchID, id, batchID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrStale
+	}
+	return Fence{id, attempt, batchID}, err
+}
+
+func (tx *Tx) update(f Fence, set, condition string, args ...any) error {
+	args = append(args, f.ID, f.AttemptID, f.BatchID)
+	err := changed(tx.db.Exec("UPDATE download_tasks SET "+set+" WHERE ("+condition+") AND id=? AND attempt_id=? AND batch_id IS NULLIF(?,0)", args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrStale
+	}
+	return err
+}
+
+func (tx *Tx) Progress(f Fence, n int64) error {
+	return tx.update(f, "downloaded_bytes=max(downloaded_bytes,?)", "status='downloading'", n)
+}
+
+func (tx *Tx) Requeue(f Fence) error {
+	return tx.update(f, "status='pending',batch_id=NULL,downloaded_bytes=0,retry_count=retry_count+1", "status='downloading'")
+}
+
+func (tx *Tx) Pause(f Fence, reason string) error {
+	switch reason {
+	case "user", "disk_low", "storage_unavailable", "account_mismatch", "auth_expired":
+		return tx.update(f, "status='paused',pause_reason=?", "status IN ('pending','downloading','moving')", reason)
+	default:
+		return errors.New("无效暂停原因")
+	}
+}
+
+const resumeFields = `status=CASE WHEN download_verified_at IS NULL THEN 'pending' ELSE 'moving' END,
+ pause_reason='none',batch_id=CASE WHEN download_verified_at IS NULL THEN NULL ELSE batch_id END,
+ attempt_id=attempt_id+(download_verified_at IS NOT NULL)`
+
+func (tx *Tx) ResumeTask(f Fence, reason string) error {
+	return tx.update(f, resumeFields, "status='paused' AND pause_reason=?", reason)
+}
+
+// Resume 按系统原因批量恢复，手动暂停项只能单独恢复。
+func (tx *Tx) Resume(reason string) error {
+	if reason == "user" {
+		return errors.New("请明确指定手动暂停的任务")
+	}
+	return tx.exec("UPDATE download_tasks SET "+resumeFields+" WHERE status='paused' AND pause_reason=?", reason)
+}
+
+func (tx *Tx) Cancel(f Fence) error {
+	return tx.update(f, "status='cancelled',pause_reason='none'", "status IN ('pending','paused','downloading')")
+}
+
+func (tx *Tx) Fail(f Fence, code, msg string) error {
+	return tx.update(f, "status='failed',error_code=?,error_msg=?", "status IN ('downloading','moving')", code, redact.RedactString(msg))
+}
+
+func (tx *Tx) Verify(f Fence, size int64, sha string) error {
+	if _, err := hex.DecodeString(sha); err != nil || len(sha) != 64 || size <= 0 {
+		return errors.New("文件校验值无效")
+	}
+	return tx.update(f, `status='moving',download_verified_at=unixepoch(),verified_size=?,verified_sha256=?,
+ downloaded_bytes=?,publish_state='verified'`, "status='downloading' AND file_size=?", size, sha, size, size)
+}
+
+// AssignEpisode 可在同一事务内先领号、渲染路径再 SetIntent，冲突重试复用原号。
+func (tx *Tx) AssignEpisode(f Fence, year int64) (int64, error) {
+	a, err := tx.Task(f.ID)
+	if err != nil {
+		return 0, err
+	}
+	if a.Fence() != f || a.Status != "moving" {
+		return 0, ErrStale
+	}
+	if a.EpisodeNum != 0 {
+		return a.EpisodeNum, nil
+	}
+	n, err := tx.NextEpisode(a.SourceID, year)
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.update(f, "season_year=?,episode_num=?", "status='moving'", year, n)
+}
+
+func (tx *Tx) SetIntent(f Fence, target, stage string, year int64) error {
+	if year != 0 {
+		if _, err := tx.AssignEpisode(f, year); err != nil {
+			return err
+		}
+	}
+	return tx.update(f, "intended_final_path=?,staging_path=?,publish_state='intent_persisted'",
+		"status='moving' AND publish_state IN ('verified','intent_persisted')", target, stage)
+}
+
+func (tx *Tx) Published(f Fence, path string) error {
+	if path == "" {
+		return errors.New("归档路径为空")
+	}
+	return tx.update(f, "final_path=?,publish_state='published'", "status='moving' AND publish_state='intent_persisted' AND intended_final_path=?", path, path)
+}
+
+func (tx *Tx) SetAssets(f Fence, nfo, poster bool) error {
+	return tx.update(f, `nfo_generated=?,poster_generated=?,publish_state=CASE WHEN status='completed' THEN 'committed' ELSE 'assets_done' END`,
+		"status='completed' OR (status='moving' AND publish_state IN ('published','assets_done'))", nfo, poster)
+}
+
+func (tx *Tx) Complete(f Fence) error {
+	if err := tx.update(f, "status='completed',completed_at=unixepoch(),publish_state='committed'",
+		"status='moving' AND publish_state IN ('published','assets_done') AND download_verified_at IS NOT NULL"); err != nil {
+		return err
+	}
+	a, err := tx.Task(f.ID)
+	if err != nil {
+		return err
+	}
+	return tx.SaveDownloaded(&Downloaded{AccountID: a.AccountID, PeerKey: a.PeerKey, MsgID: a.MsgID, TGFileUniqueID: a.TGFileUniqueID,
+		FileSize: a.VerifiedSize, FileSHA256: a.VerifiedSHA256, FinalPath: a.FinalPath})
+}
+
+func (tx *Tx) DeleteTask(id int64) error {
+	return changed(tx.db.Exec("DELETE FROM download_tasks WHERE id=? AND status IN ('cancelled','failed','completed')", id))
+}

@@ -1,0 +1,242 @@
+package ruleengine
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+func TestParseRawMessage(t *testing.T) {
+	const raw = `{"id":912345678901234567,"text":"旧标题","file":"外层.mp4","raw":{
+ "Date":1798704000,"Message":"正文 #风景 #海_2 #风景","GroupedID":-9123456789012345678,
+ "Media":{"Document":{"ID":9223372036854775807,"DCID":3,"MimeType":"video/x-matroska","Size":5000000000,
+ "Attributes":[{"Duration":10.5,"W":1920,"H":1080,"SupportsStreaming":true},{"FileName":"旅行.mkv"},{}]}}}}`
+	msg, err := ParseRawMessage([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.MsgID != 912345678901234567 || msg.GroupedID != -9123456789012345678 || msg.Date != 1798704000 || msg.FileUniqueID() != "3:9223372036854775807" || msg.Size != 5000000000 || msg.FileName != "旅行.mkv" || msg.MIMEType != "video/x-matroska" || !msg.Video || !msg.Animated || msg.DurationSec != 10.5 || msg.Width != 1920 || msg.Height != 1080 || msg.Caption != "正文 #风景 #海_2 #风景" || !slices.Equal(msg.Hashtags(), []string{"风景", "海_2"}) {
+		t.Fatalf("解析不完整 %+v", msg)
+	}
+}
+
+func TestParseVariants(t *testing.T) {
+	cases := []struct {
+		input string
+		want  RawMessage
+	}{
+		{`{"id":1,"text":"纯文本","date":7,"raw":null}`, RawMessage{MsgID: 1, Caption: "纯文本", Date: 7}},
+		{`{"id":2,"file":"文件.ts","raw":{"Media":{"Document":null}}}`, RawMessage{MsgID: 2, FileName: "文件.ts"}},
+		{`{"id":3,"raw":{"Media":{"Document":{"Attributes":[{"Duration":5,"Voice":true},{"W":10,"H":10}]}}}}`, RawMessage{MsgID: 3}},
+		{`{"id":4,"grouped_id":"9007199254740993","media":{"document":{"dc_id":2,"id":"9007199254740995","mime_type":"video/mp4","attributes":[{"_":"documentAttributeVideo"},{"type":"DocumentAttributeAnimated"},{"_":"DocumentAttributeFilename","file_name":"A.mp4"}]}}}`, RawMessage{MsgID: 4, GroupedID: 9007199254740993, DCID: 2, DocumentID: 9007199254740995, Video: true, Animated: true, MIMEType: "video/mp4", FileName: "A.mp4"}},
+	}
+	for _, c := range cases {
+		got, err := ParseRawMessage([]byte(c.input))
+		if err != nil || got != c.want {
+			t.Errorf("输入 %s 解析为 %+v，错误 %v", c.input, got, err)
+		}
+		if got.DocumentID == 0 && got.FileUniqueID() != "" {
+			t.Fatal("缺字段时不应生成指纹")
+		}
+	}
+	for _, bad := range []string{`{"id":`, `{"id":1.5}`, `{"id":1,"raw":{"GroupedID":9223372036854775808}}`, `{}`} {
+		if _, err := ParseRawMessage([]byte(bad)); err == nil {
+			t.Errorf("非法消息未拒绝 %s", bad)
+		}
+	}
+}
+
+func TestUntypedAnimatedWhitespace(t *testing.T) {
+	msg, err := ParseRawMessage([]byte(`{"id":8,"file":"动画.mp4","raw":{"Media":{"Document":{"Attributes":[{  }]}}}}`))
+	if err != nil || !msg.Animated || DefaultRule().Filter(msg) != SkipAnimated {
+		t.Fatalf("动图属性中的空白影响了识别 %+v %v", msg, err)
+	}
+}
+
+func TestRenderExtensionAndLiteralData(t *testing.T) {
+	o := pathOptions()
+	o.Mode = "flat"
+	o.Message.Caption = "{msg_id} #短标签"
+	o.Message.FileName = "源.MKV"
+	for _, pattern := range []string{"{title}.{ext}", "{title}{ext}", "{title}"} {
+		o.Template = pattern
+		got, err := RenderTargetPath(o)
+		if err != nil || filepath.Base(got) != "{msg_id} #短标签.mkv" {
+			t.Errorf("扩展名或标题替换错误 %q %q %v", pattern, got, err)
+		}
+	}
+}
+
+func TestInvalidRulesAndLayouts(t *testing.T) {
+	for _, data := range []string{`{`, `{"exclude_regex":"["}`} {
+		if _, err := DefaultRule().WithOverrides([]byte(data)); err == nil {
+			t.Errorf("非法规则未被拒绝 %s", data)
+		}
+	}
+	o := pathOptions()
+	for _, mode := range []string{"unknown", "tvshow"} {
+		o.Mode, o.EpisodeNum = mode, 0
+		if _, err := RenderTargetPath(o); err == nil {
+			t.Error("非法布局或未分配分集号")
+		}
+	}
+	o.Mode, o.Channel = "flat", " .. "
+	if _, err := RenderTargetPath(o); err == nil {
+		t.Error("清洗后为空的频道名应拒绝")
+	}
+}
+
+func video(id int64) RawMessage {
+	return RawMessage{MsgID: id, GroupedID: 7, FileName: "Travel.MP4", Size: 5 << 20, DurationSec: 10, Height: 720}
+}
+
+func TestFilter(t *testing.T) {
+	r := DefaultRule()
+	r.MaxSizeMB = 8
+	r.MaxDurationSec = 30
+	r.MinHeight = 720
+	r.ExcludeKeywords = []string{"广告", "AD"}
+	r.ExcludeRegex = "推广|^ignore"
+	r.IncludeKeywords = []string{"旅行", "travel"}
+	for _, c := range []struct {
+		name   string
+		change func(*RawMessage)
+		reason SkipReason
+	}{
+		{"边界", func(m *RawMessage) {}, ""},
+		{"上限", func(m *RawMessage) { m.Size = 8 << 20; m.DurationSec = 30 }, ""},
+		{"非视频", func(m *RawMessage) { m.FileName = "x.jpg"; m.Size = 1 }, SkipNotVideo},
+		{"动图", func(m *RawMessage) { m.Animated = true; m.Size = 1 }, SkipAnimated},
+		{"太小", func(m *RawMessage) { m.Size--; m.DurationSec = 0 }, SkipTooSmall},
+		{"太大", func(m *RawMessage) { m.Size = 8<<20 + 1 }, SkipTooLarge},
+		{"太短", func(m *RawMessage) { m.DurationSec = 9.9 }, SkipTooShort},
+		{"太长", func(m *RawMessage) { m.DurationSec = 30.1 }, SkipTooLong},
+		{"低分辨率", func(m *RawMessage) { m.Height = 719 }, SkipLowResolution},
+		{"正文排除优先", func(m *RawMessage) { m.Caption = "广告 推广" }, SkipExcludedKeyword},
+		{"文件名排除", func(m *RawMessage) { m.FileName = "ad.mp4" }, SkipExcludedKeyword},
+		{"正文正则", func(m *RawMessage) { m.Caption = "推广" }, SkipExcludedRegex},
+		{"文件名正则", func(m *RawMessage) { m.FileName = "ignore.mp4" }, SkipExcludedRegex},
+		{"未包含", func(m *RawMessage) { m.FileName = "a.mp4" }, SkipMissingKeyword},
+		{"正文包含", func(m *RawMessage) { m.FileName = "a.mp4"; m.Caption = "旅行" }, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := video(1)
+			c.change(&m)
+			if got := r.Filter(m); got != c.reason {
+				t.Errorf("得到 %q，期望 %q", got, c.reason)
+			}
+		})
+	}
+	for _, m := range []RawMessage{{Video: true}, {MIMEType: "VIDEO/test"}, {FileName: "a.mkv"}, {FileName: "a.mov"}, {FileName: "a.webm"}, {FileName: "a.ts"}, {FileName: "a.avi"}, {FileName: "a.M4V"}} {
+		if (Rule{}).Filter(m) != "" {
+			t.Errorf("应识别视频 %+v", m)
+		}
+	}
+	r.ExcludeRegex = "["
+	if r.Filter(video(1)) != SkipInvalidRegex {
+		t.Fatal("非法正则未拒绝")
+	}
+}
+
+func TestRuleOverride(t *testing.T) {
+	global := DefaultRule()
+	global.ExcludeKeywords = []string{"全局"}
+	rule, err := global.WithOverrides([]byte(`{"allow_animated":true,"min_duration_sec":0,"exclude_keywords":["局部"]}`))
+	m := video(1)
+	m.Animated = true
+	m.DurationSec = 0
+	if err != nil || rule.Filter(m) != "" || rule.MinSizeMB != 5 || global.ExcludeKeywords[0] != "全局" || global.Filter(m) != SkipAnimated {
+		t.Fatalf("覆盖结果 %+v，全局 %+v，错误 %v", rule, global, err)
+	}
+}
+
+func TestMergeMediaGroup(t *testing.T) {
+	member := video(18)
+	member.Caption = "广告"
+	rules := DefaultRule()
+	rules.ExcludeKeywords = []string{"广告"}
+	group := EvaluateGroup([]RawMessage{{MsgID: 1, GroupedID: 7, Caption: "主标题"}, member}, rules)
+	if group[1].SkipReason != SkipExcludedKeyword {
+		t.Error("继承标题不应绕过成员正文的黑名单")
+	}
+	bad := video(2002)
+	bad.Size = 1
+	msgs := []RawMessage{video(2004), bad, {MsgID: 1999, GroupedID: 7, FileName: "a.jpg", Caption: "海岸 #沿海"}, video(2000), video(2003)}
+	got := MergeMediaGroup(msgs)
+	if len(got) != 3 || msgs[0].MsgID != 2004 {
+		t.Fatalf("结果数量错误或修改了输入 %+v", got)
+	}
+	for i, r := range got {
+		if r.MsgID != []int64{2000, 2003, 2004}[i] || r.PartIndex != i+1 || r.PartTotal != 3 || r.Caption != "海岸 #沿海" || r.SkipReason != "" {
+			t.Errorf("分集错误 %+v", r)
+		}
+	}
+	r := DefaultRule()
+	r.IncludeKeywords = []string{"海岸"}
+	all := EvaluateGroup(msgs, r)
+	if len(all) != 5 || all[0].SkipReason != SkipNotVideo || all[2].SkipReason != SkipTooSmall || all[2].PartIndex != 0 || all[4].PartTotal != 3 {
+		t.Fatalf("过滤顺序错误 %+v", all)
+	}
+	lone := video(9)
+	lone.GroupedID = 0
+	mixed := MergeMediaGroup([]RawMessage{{MsgID: 2, GroupedID: 7, Caption: "文本标题"}, video(1), lone})
+	if len(mixed) != 2 || mixed[0].Caption != "文本标题" || mixed[1].Caption != "" || mixed[0].PartTotal != 1 || mixed[1].PartTotal != 1 {
+		t.Fatalf("混组 %+v", mixed)
+	}
+}
+
+func pathOptions() PathOptions {
+	return PathOptions{TargetDir: "out", Channel: "频道", Date: time.Date(2026, 2, 3, 0, 0, 0, 0, time.UTC), EpisodeNum: 1, Message: RuleResult{RawMessage: RawMessage{MsgID: 12, Caption: "https://example.com\n海岸 #" + strings.Repeat("长", 36), FileName: "素材.mp4"}}}
+}
+
+func TestRenderTargetPath(t *testing.T) {
+	for _, c := range []struct{ mode, template, want string }{
+		{"flat", "", "out/频道/海岸_12.mp4"},
+		{"movie", "", "out/频道/2026-02-03_海岸_12/2026-02-03_海岸_12.mp4"},
+		{"tvshow", "", "out/频道/Season 2026/频道 S2026E0001 - 海岸.mp4"},
+		{"flat", "{channel}_{year}_{month}_{date}_{title}_{msg_id}{part}.{ext}", "out/频道/频道_2026_02_2026-02-03_海岸_12.mp4"},
+	} {
+		o := pathOptions()
+		o.Mode = c.mode
+		o.Template = c.template
+		got, err := RenderTargetPath(o)
+		if err != nil || filepath.ToSlash(got) != c.want {
+			t.Errorf("模式 %s 得到 %q，错误 %v", c.mode, got, err)
+		}
+	}
+	o := pathOptions()
+	o.Mode = "flat"
+	o.Message.Caption = " https://example.org "
+	if p, _ := RenderTargetPath(o); filepath.Base(p) != "素材_12.mp4" {
+		t.Error(p)
+	}
+	o.Message.FileName = ""
+	if p, _ := RenderTargetPath(o); filepath.Base(p) != "Video_12_12.mp4" {
+		t.Error(p)
+	}
+}
+
+func TestRenderBudgetAndTraversal(t *testing.T) {
+	o := pathOptions()
+	o.Mode = "flat"
+	o.Channel = " ../" + strings.Repeat("中", 100)
+	o.Message.Caption = "a/\\:*?\"<>|..\x00" + strings.Repeat("🌊", 100)
+	o.Message.PartIndex = 2
+	o.Message.PartTotal = 3
+	o.Message.MsgID = 2147483647
+	o.Template = "{channel}_{title}_{title}_{msg_id}_{part}.{ext}"
+	p, err := RenderTargetPath(o)
+	name := filepath.Base(p)
+	if err != nil || !utf8.ValidString(p) || len(filepath.Base(filepath.Dir(p))) > 64 || len(strings.TrimSuffix(name, ".mp4")) > 240-45 || !strings.HasSuffix(name, "_2147483647_P02.mp4") || strings.Contains(p, "..") || strings.ContainsAny(name, "/\\:*?\"<>|\x00") || strings.Count(filepath.ToSlash(p), "/") != 2 {
+		t.Fatalf("不安全的路径 %q，错误 %v", p, err)
+	}
+	for _, template := range []string{"../../{title}", "..\\逃逸", "{bogus}", "{title}/a", "C:\\a", strings.Repeat("b", 196) + "{msg_id}.{ext}"} {
+		o.Template = template
+		if p, err := RenderTargetPath(o); err == nil {
+			t.Errorf("模板应拒绝 %q -> %s", template, p)
+		}
+	}
+}
