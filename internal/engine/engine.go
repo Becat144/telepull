@@ -1,0 +1,84 @@
+// Package engine 定义 Telegram 适配器与会话调度契约。
+package engine
+
+import (
+	"context"
+	"time"
+
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/ruleengine"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
+)
+
+type AccountInfo struct {
+	UserID int64
+	Online bool
+}
+
+type LoginEvent struct{ Kind, Data string }
+
+type LoginSession interface {
+	Send(string) error
+	Cancel()
+	Wait() error
+}
+
+type DesktopImport struct {
+	Path      string
+	Encrypted bool
+}
+
+type ProxyTestResult struct {
+	ProxyOK, DCOK, RPCOK bool
+	RTT                  time.Duration
+}
+
+type Dialog = store.Dialog
+type ExportRequest struct {
+	PeerKey, ChatArg string
+	Last             int
+	FromID, ToID     int64
+}
+
+type Message struct {
+	ruleengine.RawMessage
+	JSON string
+}
+
+type ExportResult struct {
+	DialogID int64
+	Messages []Message
+}
+
+type DownloadItem struct {
+	Task store.Task
+	Path string
+}
+
+type DownloadBatchRequest struct {
+	Dir            string
+	ManifestFiles  []string
+	Items          []DownloadItem
+	Limit, Threads int
+	CanContinue    bool
+}
+
+type TaskProgress struct{ TaskID, Bytes int64 }
+
+type DownloadBatchResult struct {
+	CompletedTaskIDs []int64
+	TaskErrors       map[int64]error
+}
+
+type TelegramEngine interface {
+	Mode() string
+	Version(context.Context) (string, error)
+	ProbeAuth(context.Context, string) (AccountInfo, error)
+	StartLoginQR(context.Context, string, func(LoginEvent)) (LoginSession, error)
+	StartLoginCode(context.Context, string, func(LoginEvent)) (LoginSession, error)
+	ImportDesktopUnencrypted(context.Context, string, DesktopImport, func(LoginEvent)) (LoginSession, error)
+	Logout(context.Context, string) error
+	TestProxy(ctx context.Context, proxyURL, ns string) (ProxyTestResult, error)
+	ListDialogs(context.Context, string) ([]Dialog, error)
+	ExportMessages(context.Context, string, ExportRequest) (ExportResult, error)
+	DownloadBatch(context.Context, string, DownloadBatchRequest, func(TaskProgress)) (DownloadBatchResult, error)
+}
