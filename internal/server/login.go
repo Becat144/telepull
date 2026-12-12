@@ -123,6 +123,9 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, mode string)
 		fail(w, 409, errBusy)
 		return
 	}
+	if s.bindCancel != nil {
+		s.bindCancel()
+	}
 	s.stopWorkers()
 	s.configure(nil)
 	ctx, cancel := context.WithTimeout(s.ctx, 180*time.Second)

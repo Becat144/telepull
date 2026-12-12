@@ -77,14 +77,86 @@ func (s *Server) stopWorkers() {
 	s.workers.Wait()
 }
 
+// hasTDLSession 判断隔离目录中是否已有该命名空间的 BoltDB 会话文件，避免首次未登录时拉起 tdl 阻塞网络。
+func (s *Server) hasTDLSession(ns string) bool {
+	if s.api.Mode() != "tdl" {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(s.cfg.PkgVar, "tdl_home", ns, "data", ns))
+	return err == nil
+}
+
+// bindAsync 在不持有写锁的情况下完成初始会话探测，防止网络不通或代理未启动时阻塞 HTTP 监听与 Web 管理台。
+func (s *Server) bindAsync() {
+	if s.ctx.Err() != nil {
+		return
+	}
+	if !s.hasTDLSession("control") {
+		s.mu.Lock()
+		if s.flow == nil && s.sessions == nil {
+			s.sessionError = engine.ErrOffline.Error()
+		}
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Lock()
+	dual := s.dual
+	hasFlow := s.flow != nil
+	if hasFlow {
+		s.mu.Unlock()
+		return
+	}
+	probeCtx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+	s.bindCancel = cancel
+	s.mu.Unlock()
+	defer cancel()
+	group, e := engine.NewBoundSessions(probeCtx, s.api, dual, s.db)
+	if s.ctx.Err() != nil || errors.Is(probeCtx.Err(), context.Canceled) {
+		s.mu.Lock()
+		s.bindCancel = nil
+		s.mu.Unlock()
+		return
+	}
+	var dlOnline bool
+	if group != nil {
+		dlOnline = dual
+		if !dual && s.hasTDLSession("download") {
+			pCtx, pCancel := context.WithTimeout(probeCtx, 15*time.Second)
+			account, err := s.api.ProbeAuth(pCtx, "download")
+			pCancel()
+			dlOnline = err == nil && account.Online && account.UserID == group.UserID()
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bindCancel = nil
+	// 如果探测期间用户已进入登录流程、切换了双会话设置或已有新会话，丢弃陈旧探测结果。
+	if s.flow != nil || s.sessions != nil || s.dual != dual {
+		return
+	}
+	s.applyBound(group, e, dlOnline)
+}
+
 // 调用方持有写锁，且旧会话的全部工作协程已退出。
 func (s *Server) bind() error {
 	if s.ctx.Err() != nil {
 		return s.ctx.Err()
 	}
+	if !s.hasTDLSession("control") {
+		return s.applyBound(nil, engine.ErrOffline, false)
+	}
 	group, e := engine.NewBoundSessions(s.ctx, s.api, s.dual, s.db)
+	dlOnline := s.dual && e == nil
+	if group != nil && !s.dual && s.hasTDLSession("download") {
+		account, err := s.api.ProbeAuth(s.ctx, "download")
+		dlOnline = err == nil && account.Online && account.UserID == group.UserID()
+	}
+	return s.applyBound(group, e, dlOnline)
+}
+
+func (s *Server) applyBound(group *engine.Sessions, e error, dlOnline bool) error {
 	s.sessionError = ""
-	s.downloadOnline = s.dual && e == nil
+	s.downloadOnline = dlOnline && group != nil
 	if e != nil {
 		s.sessionError = redact.RedactString(e.Error())
 		s.audit("telegram", e)
@@ -92,14 +164,6 @@ func (s *Server) bind() error {
 	s.configure(group)
 	if group == nil {
 		return e
-	}
-	// 关闭独立下载只切换调度方式，已授权的下载会话仍可再次启用。
-	if !s.dual {
-		_, statErr := os.Stat(filepath.Join(s.cfg.PkgVar, "tdl_home", "download", "data", "download"))
-		if s.api.Mode() != "tdl" || statErr == nil {
-			account, err := s.api.ProbeAuth(s.ctx, "download")
-			s.downloadOnline = err == nil && account.Online && account.UserID == group.UserID()
-		}
 	}
 	// 确保首次启动和未手动刷新缓存时也能直接选择收藏夹。
 	saved := savedDialog(group.UserID())

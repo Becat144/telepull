@@ -57,6 +57,9 @@ func (s *Server) saveProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.bindCancel != nil {
+		s.bindCancel()
+	}
 	if e := SaveProxy(r.Context(), s.db, s.cfg.SecretKey, *req.URL); e != nil {
 		fail(w, 400, e)
 		return

@@ -51,7 +51,7 @@ type Server struct {
 	poller                               *poller.Poller
 	scanner                              *scanner.Scanner
 	dl                                   *downloader.Downloader
-	stop                                 context.CancelFunc
+	stop, bindCancel                     context.CancelFunc
 	workers                              sync.WaitGroup
 	dual, downloadOnline, reloadDL       bool
 	proxy, version, ffmpeg, sessionError string
@@ -81,7 +81,15 @@ func New(parent context.Context, c config.Config, db *store.Store, api engine.Te
 		cancel()
 		return nil, e
 	}
-	s.bind()
+	if s.api.Mode() == "tdl" {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.bindAsync()
+		}()
+	} else {
+		s.bind()
+	}
 	s.handler = s.routes()
 	s.wg.Add(2)
 	go func() { defer s.wg.Done(); s.monitor() }()
@@ -93,6 +101,9 @@ func (s *Server) Close() {
 	s.cancel()
 	s.hub.disconnect("")
 	s.mu.Lock()
+	if s.bindCancel != nil {
+		s.bindCancel()
+	}
 	if s.flow != nil {
 		s.flow.cancel()
 	}

@@ -21,7 +21,7 @@ func (a *Adapter) ProbeAuth(ctx context.Context, ns string) (engine.AccountInfo,
 }
 
 func (a *Adapter) probe(ctx context.Context, ns, proxy string) (engine.AccountInfo, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	raw, err := a.export(ctx, ns, proxy, []string{"chat", "export", "-T", "last", "-i", "1", "--all"})
 	if errors.Is(err, errOffline) {
