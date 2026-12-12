@@ -1,0 +1,50 @@
+#!/bin/bash
+set +x
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+fail() {
+    printf '%s\n' "$1" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+}
+
+[[ ${TRIM_PKGVAR:-} == /* && $TRIM_PKGVAR != / ]] || fail '应用数据目录无效'
+# 仅在当前 Bash 中保留输入，不传给外部命令或写入命令行。
+pw=${wizard_admin_password:-}
+proxy=${wizard_proxy_url:-}
+unset wizard_admin_password wizard_proxy_url
+[[ $pw =~ [^[:space:]] && ${#pw} -le 72 ]] || fail '管理密码不能为空白或超过 72 字节'
+if [[ -n $proxy ]]; then
+    pattern='^(socks5|https?)://([a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):([0-9]{1,5})/?$'
+    [[ $proxy =~ $pattern ]] && (( 10#${BASH_REMATCH[3]} > 0 && 10#${BASH_REMATCH[3]} <= 65535 )) ||
+        fail '请输入不含凭据的代理地址和有效端口'
+fi
+
+# 按字节保留 UTF-8，转义 JSON 引号、反斜杠及全部可由环境变量传递的控制字符。
+json_string() {
+    local s=$1 i ch
+    printf '"'
+    for ((i=0; i<${#s}; i++)); do
+        ch=${s:i:1}
+        case $ch in
+            '"'|'\') printf '\\%s' "$ch" ;;
+            [[:cntrl:]]) printf '\\u%04x' "'$ch" ;;
+            *) printf '%s' "$ch" ;;
+        esac
+    done
+    printf '"'
+}
+
+mkdir -p -- "$TRIM_PKGVAR"
+tmp=$(mktemp "$TRIM_PKGVAR/.init.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+{
+    printf '{"admin_password":'
+    json_string "$pw"
+    printf ',"proxy_url":'
+    json_string "$proxy"
+    printf '}\n'
+} > "$tmp"
+chmod 0600 "$tmp"
+mv -fT -- "$tmp" "$TRIM_PKGVAR/init.json"

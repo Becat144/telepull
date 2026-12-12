@@ -1,0 +1,10 @@
+{
+  "data-share": {
+    "shares": [
+      {
+        "name": "tg-fnos-dl",
+        "description": "Telegram 视频默认下载与归档目录"
+      }
+    ]
+  }
+}

@@ -1,0 +1,6 @@
+*.sh text eol=lf
+fpk/cmd/* text eol=lf
+fpk/manifest text eol=lf
+fpk/THIRD_PARTY_LICENSES/* text eol=lf
+*.PNG binary
+*.png binary

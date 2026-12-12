@@ -26,7 +26,7 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
-var Version = "0.3.0"
+var Version = "1.0.0"
 
 type M = map[string]any
 

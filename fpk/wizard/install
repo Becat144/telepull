@@ -1,0 +1,29 @@
+[
+  {
+    "stepTitle": "初始化 TG 视频下载器",
+    "items": [
+      {
+        "type": "password",
+        "field": "wizard_admin_password",
+        "label": "初始 Web 管理员密码",
+        "rules": [
+          { "required": true, "message": "请设置独立的管理密码" },
+          { "pattern": "^(?=.*\\S).{1,72}$", "message": "密码不能为空白，UTF-8 编码最多 72 字节" }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_proxy_url",
+        "label": "无鉴权代理地址（可选）",
+        "initValue": "",
+        "rules": [
+          { "pattern": "^(?:(?:socks5|https?)://[^\\s/@?#]+:[0-9]{1,5}/?)?$", "message": "请输入不含凭据的代理地址，例如 socks5://192.168.1.10:1080" }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "请使用强密码。首次启动后通过 HTTPS 访问管理台，需要认证的代理请在管理台中设置。"
+      }
+    ]
+  }
+]

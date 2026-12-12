@@ -1,0 +1,20 @@
+第三方组件 iyear/tdl v0.20.4
+本包按架构附带未经修改的官方 Linux 可执行文件 bin/tdl，通过独立进程调用。
+许可协议为 GNU AGPL v3，完整条款见同目录 tdl-LICENSE。
+官方仓库 https://github.com/iyear/tdl
+官方发布 https://github.com/iyear/tdl/releases/tag/v0.20.4
+版本源码 https://github.com/iyear/tdl/tree/v0.20.4
+源码归档 https://github.com/iyear/tdl/archive/refs/tags/v0.20.4.tar.gz
+校验清单 https://github.com/iyear/tdl/releases/download/v0.20.4/tdl_checksums.txt
+
+下列 SHA-256 分别对应 Linux amd64（x86）与 arm64（arm）的原始压缩包。
+be251adca3ff96c14fd0417f179e9ff119b8073ed3b3c0ac6fe43ec05ebbda77  tdl_Linux_64bit.tar.gz
+d51f9f5d018a5dde6e208dbf27f61439aec30fc61b349e1363af5a3a576ec357  tdl_Linux_arm64.tar.gz
+
+再分发时须保留版权和许可声明，并依 GNU AGPL v3 第 6 条提供完整对应源码，
+包括所需构建和安装脚本。采用网络下载分发时，在二进制下载处清楚列出
+可同等便捷取得对应源码的路径，不另收费，并确保在所需期限内持续可用。
+上游链接仅标明来源，分发者仍须核对源码完整性、可用性并履行相应义务。
+若修改本组件，应标明改动与日期，遵守第 5、6 条及其他适用条款。
+若修改版支持网络交互，依第 13 条向远程交互用户显著提供免费取得该版本
+对应源码的途径。完整条件以随附许可证原文为准。
