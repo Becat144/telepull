@@ -29,7 +29,7 @@ func TestNFOAndFallback(t *testing.T) {
 		if e != nil || !v.NFO || v.Poster || v.Warning == nil {
 			t.Fatal(v, e)
 		}
-		tags := []string{"<title>a &amp; b (P01/03)</title>", "<tag>甲</tag>", "<tag>乙</tag>", "<uniqueid type=\"telegram\" default=\"true\">channel:1:2"}
+		tags := []string{"<title>[甲] a &amp; b (P01/03)</title>", "<tag>甲</tag>", "<tag>乙</tag>", "<uniqueid type=\"telegram\" default=\"true\">channel:1:2"}
 		if mode == "tvshow" {
 			tags = append(tags, "<season>2026</season>", "<episode>5</episode>", "<aired>2026-01-01")
 			if _, e = os.Stat(filepath.Join(dir, "..", "tvshow.nfo")); e != nil {

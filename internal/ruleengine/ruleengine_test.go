@@ -64,9 +64,13 @@ func TestRenderExtensionAndLiteralData(t *testing.T) {
 	for _, pattern := range []string{"{title}.{ext}", "{title}{ext}", "{title}"} {
 		o.Template = pattern
 		got, err := RenderTargetPath(o)
-		if err != nil || filepath.Base(got) != "{msg_id} #短标签.mkv" {
+		if err != nil || filepath.Base(got) != "{msg_id}.mkv" {
 			t.Errorf("扩展名或标题替换错误 %q %q %v", pattern, got, err)
 		}
+	}
+	o.Template = "[{tag}] {title}.{ext}"
+	if got, err := RenderTargetPath(o); err != nil || filepath.Base(got) != "[短标签] {msg_id}.mkv" {
+		t.Errorf("标签变量替换错误 %q %v", got, err)
 	}
 }
 
@@ -189,22 +193,22 @@ func TestMergeMediaGroup(t *testing.T) {
 }
 
 func pathOptions() PathOptions {
-	return PathOptions{TargetDir: "out", Channel: "频道", Date: time.Date(2026, 2, 3, 0, 0, 0, 0, time.UTC), EpisodeNum: 1, Message: RuleResult{RawMessage: RawMessage{MsgID: 12, Caption: "https://example.com\n海岸 #" + strings.Repeat("长", 36), FileName: "素材.mp4"}}}
+	return PathOptions{TargetDir: "out", Channel: "频道", Date: time.Date(2026, 2, 3, 0, 0, 0, 0, time.UTC), EpisodeNum: 1, Message: RuleResult{RawMessage: RawMessage{MsgID: 12, Caption: "https://example.com\n海岸 #风景", FileName: "素材.mp4"}}}
 }
 
 func TestRenderTargetPath(t *testing.T) {
 	for _, c := range []struct{ mode, template, want string }{
-		{"flat", "", "out/频道/海岸_12.mp4"},
-		{"movie", "", "out/频道/2026-02-03_海岸_12/2026-02-03_海岸_12.mp4"},
-		{"tvshow", "", "out/频道/Season 2026/频道 S2026E0001 - 海岸.mp4"},
-		{"flat", "{channel}_{year}_{month}_{date}_{title}_{msg_id}{part}.{ext}", "out/频道/频道_2026_02_2026-02-03_海岸_12.mp4"},
+		{"flat", "", "out/频道/[风景] 海岸_12.mp4"},
+		{"movie", "", "out/频道/[风景] 海岸_12/[风景] 海岸_12.mp4"},
+		{"tvshow", "", "out/频道/Season 2026/频道 S2026E0001 - [风景] 海岸.mp4"},
+		{"flat", "{channel}_{year}_{month}_{date}_{tag}_{title}_{filename}_{msg_id}{part}.{ext}", "out/频道/频道_2026_02_2026-02-03_风景_海岸_素材_12.mp4"},
 	} {
 		o := pathOptions()
 		o.Mode = c.mode
 		o.Template = c.template
 		got, err := RenderTargetPath(o)
 		if err != nil || filepath.ToSlash(got) != c.want {
-			t.Errorf("模式 %s 得到 %q，错误 %v", c.mode, got, err)
+			t.Errorf("模式 %s 得到 %q，期望 %q，错误 %v", c.mode, got, c.want, err)
 		}
 	}
 	o := pathOptions()
@@ -213,9 +217,78 @@ func TestRenderTargetPath(t *testing.T) {
 	if p, _ := RenderTargetPath(o); filepath.Base(p) != "素材_12.mp4" {
 		t.Error(p)
 	}
+	o.Template = "[{tag}] {title}_{msg_id}"
+	if p, _ := RenderTargetPath(o); filepath.Base(p) != "素材_12.mp4" {
+		t.Errorf("空标签括号未清理: %q", p)
+	}
+	o.Template = ""
 	o.Message.FileName = ""
 	if p, _ := RenderTargetPath(o); filepath.Base(p) != "Video_12_12.mp4" {
 		t.Error(p)
+	}
+}
+
+func TestSmartTitleAndCleaning(t *testing.T) {
+	cases := []struct {
+		name     string
+		caption  string
+		fileName string
+		part     [2]int
+		wantBase string
+	}{
+		{
+			name:     "跳过纯标签首行取正文并去重首标签",
+			caption:  "#AuthorA\nAuthorA 11月新作 完整版测试内容",
+			fileName: "AuthorA.mp4",
+			wantBase: "[AuthorA] 11月新作 完整版测试内容_101.mp4",
+		},
+		{
+			name:     "跳过多标签首行取次行标题",
+			caption:  "#摄影 #风光 #4K\n\n【秋日山谷日落延时】\n\n详细说明文字",
+			fileName: "50.mp4",
+			wantBase: "[摄影] 【秋日山谷日落延时】_101.mp4",
+		},
+		{
+			name:     "纯标签文案回退清洗广告水印后的原文件名",
+			caption:  "#CreatorX #合集",
+			fileName: "TG@adbot999_城市夜景航拍_CreatorX.mp4",
+			part:     [2]int{1, 2},
+			wantBase: "[CreatorX] 城市夜景航拍_CreatorX_101_P01.mp4",
+		},
+		{
+			name:     "纯标签加无意义编号文件名时不重复标签",
+			caption:  "#精选",
+			fileName: "tw-18017.mp4",
+			wantBase: "精选_101.mp4",
+		},
+		{
+			name:     "去除Emoji与结尾句号与广告账号",
+			caption:  "夏日海边漫步❤️微风吹拂 💚 _tele@promo99。\n\n作者 #海边",
+			fileName: "12月6日 (12).mp4",
+			wantBase: "[海边] 夏日海边漫步 微风吹拂_101.mp4",
+		},
+		{
+			name:     "无标签正文直接命名并截断超长文案",
+			caption:  strings.Repeat("汉", 60) + "。",
+			fileName: "66.mp4",
+			wantBase: strings.Repeat("汉", 45) + "_101.mp4",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			o := PathOptions{
+				TargetDir: "out", Channel: "频道", Mode: "flat",
+				Date: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC),
+				Message: RuleResult{
+					RawMessage: RawMessage{MsgID: 101, Caption: tc.caption, FileName: tc.fileName},
+					PartIndex:  tc.part[0], PartTotal: tc.part[1],
+				},
+			}
+			got, err := RenderTargetPath(o)
+			if err != nil || filepath.Base(got) != tc.wantBase {
+				t.Fatalf("得到 %q，期望 %q，错误 %v", filepath.Base(got), tc.wantBase, err)
+			}
+		})
 	}
 }
 

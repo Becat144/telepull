@@ -149,22 +149,22 @@ func copyPosterExclusive(src, dst string) error {
 	return err
 }
 
-func (g *Generator) GenerateAssets(ctx context.Context, a store.Task, s store.Source) Result {
+// WriteNFO 仅原子写入或刷新视频及剧集根目录的 NFO 元数据，保留已有封面图片。
+func WriteNFO(a store.Task, s store.Source) error {
 	path := a.FinalPath
 	stem := strings.TrimSuffix(path, filepath.Ext(path))
 	dir := filepath.Dir(path)
 	raw := ruleengine.RawMessage{MsgID: a.MsgID, Caption: a.Caption, FileName: a.FileName}
 	date := time.Unix(a.MsgDate, 0).UTC()
-	v := nfo{XMLName: xml.Name{Local: "movie"}, Title: raw.Title(), Plot: a.Caption, Outline: strings.SplitN(a.Caption, "\n", 2)[0], Year: date.Year(), Premiered: date.Format(time.DateOnly), Studio: s.Title, Runtime: int(math.Ceil(a.DurationSec / 60)), Tags: raw.Hashtags(), ID: uniqueID{"telegram", true, fmt.Sprintf("%s:%d", a.PeerKey, a.MsgID)}}
+	v := nfo{XMLName: xml.Name{Local: "movie"}, Title: raw.DisplayTitle(), Plot: a.Caption, Outline: raw.Title(), Year: date.Year(), Premiered: date.Format(time.DateOnly), Studio: s.Title, Runtime: int(math.Ceil(a.DurationSec / 60)), Tags: raw.Hashtags(), ID: uniqueID{"telegram", true, fmt.Sprintf("%s:%d", a.PeerKey, a.MsgID)}}
 	if a.PartTotal > 1 {
 		v.Title += fmt.Sprintf(" (P%02d/%02d)", a.PartIndex, a.PartTotal)
 	}
-	var meta, cover error
-	poster := stem + "-poster.jpg"
+	var meta error
 	switch s.MediaMode {
 	case "tvshow":
 		if a.SeasonYear <= 0 || a.EpisodeNum <= 0 {
-			return Result{Warning: errors.New("剧集缺少分集号")}
+			return errors.New("剧集缺少分集号")
 		}
 		root := filepath.Dir(dir)
 		show := nfo{XMLName: xml.Name{Local: "tvshow"}, Title: s.Title, Studio: s.Title, ID: uniqueID{"telegram", true, a.PeerKey}}
@@ -174,6 +174,25 @@ func (g *Generator) GenerateAssets(ctx context.Context, a store.Task, s store.So
 		v.Episode = a.EpisodeNum
 		v.Aired = v.Premiered
 		v.Premiered = ""
+	case "movie", "flat":
+	default:
+		return errors.New("未知媒体布局")
+	}
+	return errors.Join(meta, writeXML(stem+".nfo", v))
+}
+
+func (g *Generator) GenerateAssets(ctx context.Context, a store.Task, s store.Source) Result {
+	path := a.FinalPath
+	stem := strings.TrimSuffix(path, filepath.Ext(path))
+	dir := filepath.Dir(path)
+	meta := WriteNFO(a, s)
+	var cover error
+	poster := stem + "-poster.jpg"
+	switch s.MediaMode {
+	case "tvshow":
+		if a.SeasonYear <= 0 || a.EpisodeNum <= 0 {
+			return Result{Warning: errors.New("剧集缺少分集号")}
+		}
 		poster = stem + "-thumb.jpg"
 	case "movie":
 		poster = filepath.Join(dir, "poster.jpg")
@@ -181,7 +200,6 @@ func (g *Generator) GenerateAssets(ctx context.Context, a store.Task, s store.So
 	default:
 		return Result{Warning: errors.New("未知媒体布局")}
 	}
-	meta = errors.Join(meta, writeXML(stem+".nfo", v))
 	cover = g.frame(ctx, path, poster, a.DurationSec*.1)
 	if s.MediaMode == "movie" {
 		cover = errors.Join(cover, g.frame(ctx, path, filepath.Join(dir, "fanart.jpg"), a.DurationSec*.35))

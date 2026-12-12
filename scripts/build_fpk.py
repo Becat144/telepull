@@ -141,7 +141,7 @@ def package(stage, arch, version):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=[*TARGETS, "all"], default="all")
-    parser.add_argument("--version", default="1.0.1")
+    parser.add_argument("--version", default="1.0.2")
     parser.add_argument("--tdl-cache-dir", type=Path, default=DIST / "tdl-cache" / TDL)
     args = parser.parse_args()
     if not re.fullmatch(r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}(?:-[A-Za-z0-9.-]+)?", args.version, re.ASCII):

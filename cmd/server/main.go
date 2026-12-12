@@ -29,12 +29,12 @@ import (
 )
 
 var (
-	version   = "1.0.1"
+	version   = "1.0.2"
 	commit    string
 	buildTime string
 )
 
-const usage = "用法 tg-fnos-dl [serve | reset-password [--stdin | --password 密码] | verify-tdl [--help] | version]"
+const usage = "用法 tg-fnos-dl [serve | reorg [--dry-run] | reset-password [--stdin | --password 密码] | verify-tdl [--help] | version]"
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -81,7 +81,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 		return printVersion(out)
 	case "verify-tdl":
 		return verifyTDL(ctx, args, out)
-	case "reset-password":
+	case "reset-password", "reorg":
 	case "serve":
 		if len(args) != 0 {
 			return errors.New(usage)
@@ -94,12 +94,14 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	if err != nil {
 		return err
 	}
-	if cmd == "serve" {
+	if cmd == "serve" || cmd == "reorg" {
 		lock, e := lockOwner(c.PkgVar)
 		if e != nil {
 			return e
 		}
 		defer lock.Close()
+	}
+	if cmd == "serve" {
 		log, e := openLog(filepath.Join(c.PkgVar, "logs", "app.log"), 20<<20)
 		if e != nil {
 			return e
@@ -122,6 +124,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	manager, err := auth.New(db, c.SecretKey)
 	if err != nil {
 		return err
+	}
+	if cmd == "reorg" {
+		return runReorg(ctx, args, db, out)
 	}
 	if cmd == "reset-password" {
 		pw, e := readPassword(args, in)

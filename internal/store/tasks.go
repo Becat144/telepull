@@ -244,3 +244,26 @@ func (tx *Tx) Complete(f Fence) error {
 func (tx *Tx) DeleteTask(id int64) error {
 	return changed(tx.db.Exec("DELETE FROM download_tasks WHERE id=? AND status IN ('cancelled','failed','completed')", id))
 }
+
+func (s *Store) CompletedTasks() ([]Task, error) {
+	var rows []Task
+	return rows, s.reader.Select(&rows, "SELECT * FROM download_tasks WHERE status='completed' ORDER BY id")
+}
+
+// UpdateArchivedPath 在离线重命名整理后同步更新任务记录与去重索引中的归档路径。
+func (tx *Tx) UpdateArchivedPath(id int64, oldPath, newPath string) error {
+	if newPath == "" {
+		return errors.New("归档路径为空")
+	}
+	a, err := tx.Task(id)
+	if err != nil {
+		return err
+	}
+	if a.Status != "completed" || a.FinalPath != oldPath {
+		return ErrStale
+	}
+	if err := changed(tx.db.Exec("UPDATE download_tasks SET final_path=?,intended_final_path=? WHERE id=? AND status='completed' AND final_path=?", newPath, newPath, id, oldPath)); err != nil {
+		return err
+	}
+	return tx.exec("UPDATE downloaded_index SET final_path=? WHERE account_id=? AND peer_key=? AND msg_id=?", newPath, a.AccountID, a.PeerKey, a.MsgID)
+}

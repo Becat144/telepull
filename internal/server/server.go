@@ -26,7 +26,7 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
-var Version = "1.0.1"
+var Version = "1.0.2"
 
 type mountedPrefixKey struct{}
 
