@@ -2,15 +2,16 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Activity, ArrowDownToLine, CircleUserRound, ExternalLink,
   LogOut, Menu, Moon, Settings2, Sun, X } from 'lucide-vue-next'
-import { auth, bytes, connected, dashboard, duration, errorText, openSession, post, refresh, repeat, run, samples, signOut, speed, toast } from './api'
+import { appUrl, auth, bytes, connected, dashboard, duration, errorText, openSession, post, refresh, repeat, run, samples, signOut, speed, toast, transportSecure } from './api'
 import Login from './Login.vue'
 import Confirm from './Confirm.vue'
 import { answer } from './confirm'
 import Account from './Account.vue'
 import Drawer from './Drawer.vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { navigation } from './router'
 const route = useRoute()
+const router = useRouter()
 const dark = ref(matchMedia('(prefers-color-scheme:dark)').matches)
 try {
   const preference = localStorage.getItem('theme')
@@ -28,7 +29,7 @@ theme()
 const menu = ref(false)
 const user = ref(false)
 const guide = ref(false)
-const currentUrl = computed(() => location.origin + route.fullPath)
+const currentUrl = computed(() => location.origin + router.resolve(route.fullPath).href)
 const bootError = ref('')
 const now = ref(Date.now()/1000)
 const warning = computed(() => dashboard.value?.disk_paused || dashboard.value?.volumes?.some(v => v.warning))
@@ -57,7 +58,7 @@ async function exit() {
 </script>
 <template>
   <div v-if="!auth || (auth.authenticated && !dashboard)" class="center-screen stack" role="status">
-    <img src="/plane.svg" width="48" alt="">
+    <img :src="appUrl('plane.svg')" width="48" alt="">
     {{ bootError || '正在连接管理台…' }}
     <button v-if="bootError" @click="init">重新连接</button>
   </div>
@@ -65,7 +66,7 @@ async function exit() {
   <div v-else-if="dashboard" class="shell" @keydown.esc="menu=user=false">
     <button v-if="menu" aria-label="关闭导航" class="scrim" @click="menu=false"/>
     <aside :class="{open:menu}">
-      <div class="brand"><img src="/plane.svg" alt=""><div>Telegram<small>视频下载器</small></div></div>
+      <div class="brand"><img :src="appUrl('plane.svg')" alt=""><div>Telegram<small>视频下载器</small></div></div>
       <nav>
         <RouterLink v-for="item in navigation" :key="item.path" :to="item.path" @click="menu=false">
           <component :is="item.icon"/>{{ item.name }}
@@ -110,7 +111,7 @@ async function exit() {
       </main>
     </div>
     <Drawer v-if="guide" title="连接 Telegram" @close="guide=false">
-      <div v-if="!auth.transport_secure" class="notice warn">HTTP 会明文传输凭据，建议切换至 HTTPS。</div>
+      <div v-if="!transportSecure" class="notice warn">HTTP 会明文传输凭据，建议切换至 HTTPS。</div>
       <Account wizard @finish="guide=false"/>
     </Drawer>
   </div>

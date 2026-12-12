@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { ArrowDownToLine, FileText, History, LayoutDashboard, Radio, Settings2 } from 'lucide-vue-next'
+import { appBase } from './api'
 import Dashboard from './Dashboard.vue'
 import Queue from './Queue.vue'
 import Sources from './Sources.vue'
@@ -16,7 +17,7 @@ export const navigation = [
   { path:'/logs', name:'运行日志', icon:FileText, component:Logs },
 ]
 export const router = createRouter({
-  history:createWebHistory(),
+  history:createWebHistory(appBase),
   routes:[
     ...navigation,
     {path:'/queue',redirect:'/tasks'},

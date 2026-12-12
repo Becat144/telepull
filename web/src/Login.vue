@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ArrowRight, Eye, EyeOff, LockKeyhole, ShieldAlert } from 'lucide-vue-next'
-import { auth, errorText, openSession, post, repeat, RequestError } from './api'
+import { appUrl, auth, errorText, openSession, post, repeat, RequestError, transportSecure } from './api'
 
 const setup = computed(() => auth.value?.setup_required && auth.value.setup_allowed)
 const blocked = computed(() => auth.value?.setup_required && !auth.value.setup_allowed)
@@ -38,7 +38,7 @@ async function submit() {
   <main class="login">
     <section class="login-wrap">
       <div class="cover">
-        <div class="brand"><img src="/plane.svg" alt="">Telegram 视频下载器</div>
+        <div class="brand"><img :src="appUrl('plane.svg')" alt="">Telegram 视频下载器</div>
         <svg class="illustration" viewBox="0 0 420 330" aria-hidden="true">
           <defs>
             <linearGradient id="box" x1="0" x2="1" y1="0" y2=".7"><stop stop-color="#fff"/><stop offset="1" stop-color="#bad5ff"/></linearGradient>
@@ -65,11 +65,11 @@ async function submit() {
         <strong>飞牛 NAS · 媒体归档</strong>
       </div>
       <form class="login-form stack" @submit.prevent="submit">
-        <div class="mobile-brand brand"><img src="/plane.svg" alt="">Telegram 视频下载器</div>
+        <div class="mobile-brand brand"><img :src="appUrl('plane.svg')" alt="">Telegram 视频下载器</div>
         <div><h1>{{ setup ? '设置管理员密码' : '管理员登录' }}</h1>
           <p class="muted">{{ setup ? '首次使用，请为管理台设置密码。' : '登录后管理订阅、下载和归档。' }}</p>
         </div>
-        <div v-if="!auth?.transport_secure" class="notice warn"><ShieldAlert/>当前使用 HTTP，密码和验证码会以明文传输。建议通过 HTTPS 访问。</div>
+        <div v-if="!transportSecure" class="notice warn"><ShieldAlert/>当前使用 HTTP，密码和验证码会以明文传输。建议通过 HTTPS 访问。</div>
         <div v-if="blocked" class="notice warn">管理员尚未初始化。请通过飞牛安装向导重新安装，或在 NAS 上运行 tg-fnos-dl reset-password 设置密码。</div>
         <template v-else>
           <label>管理员密码

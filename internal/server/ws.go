@@ -72,17 +72,15 @@ func (h *hub) send(owner, kind string, data any) {
 }
 
 func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
-	origin := r.Header.Get("Origin")
-	scheme := "http://"
-	if secure(r) {
-		scheme = "https://"
-	}
-	if r.Method != "GET" || len(r.Header.Values("Origin")) != 1 || !strings.EqualFold(origin, scheme+r.Host) {
+	if r.Method != "GET" || !auth.CheckOrigin(r) {
 		fail(w, 403, errors.New("WebSocket 只允许同源连接"))
 		return
 	}
 	token, _ := r.Cookie(auth.CookieName)
-	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
+	up := websocket.Upgrader{
+		HandshakeTimeout: 5 * time.Second,
+		CheckOrigin:      auth.CheckOrigin,
+	}
 	// 在握手应答前取得锁，避免浏览器收到 101 后立即发起登录时丢失首帧。
 	s.hub.mu.Lock()
 	conn, e := up.Upgrade(w, r, nil)

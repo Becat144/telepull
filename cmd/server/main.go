@@ -29,7 +29,7 @@ import (
 )
 
 var (
-	version   = "1.0.0"
+	version   = "1.0.1"
 	commit    string
 	buildTime string
 )
@@ -163,7 +163,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 		return err
 	}
 	defer s.Close()
-	slog.Info("启动服务", "version", version, "engine", api.Mode(), "port", c.ServicePort)
+	slog.Info("启动服务", "version", version, "engine", api.Mode(), "port", c.ServicePort, "gateway_socket", c.GatewaySocket, "gateway_prefix", c.GatewayPrefix)
 	return s.Serve(ctx)
 }
 

@@ -318,3 +318,105 @@ func TestPollToArchive(t *testing.T) {
 	}
 	t.Fatal("未设置会话")
 }
+
+func TestGatewayPrefixAndWS(t *testing.T) {
+	t.Setenv("TRIM_GATEWAY_PREFIX", "/app/tg-fnos-dl")
+	f := newFixture(t, "development")
+	f.setup()
+
+	// 1. 不带尾斜杠的前缀应重定向到带尾斜杠的基础路径。
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "http://192.168.1.4/app/tg-fnos-dl?tab=1", nil)
+	f.Server.ServeHTTP(w, r)
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/app/tg-fnos-dl/?tab=1" {
+		t.Fatalf("前缀重定向异常 %d %q", w.Code, w.Header().Get("Location"))
+	}
+
+	// 2. 直连 / 注入根 base，网关路径或网关上下文注入 /app/tg-fnos-dl/ base。
+	for _, tc := range []struct {
+		name, path string
+		gateway    bool
+		wantBase   string
+	}{
+		{"direct-root", "/", false, `<base href="/">`},
+		{"prefix-root", "/app/tg-fnos-dl/", false, `<base href="/app/tg-fnos-dl/">`},
+		{"gateway-stripped-root", "/", true, `<base href="/app/tg-fnos-dl/">`},
+		{"gateway-prefixed-deep", "/app/tg-fnos-dl/settings", true, `<base href="/app/tg-fnos-dl/">`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest("GET", "http://192.168.1.4"+tc.path, nil)
+			if tc.gateway {
+				req = req.WithContext(auth.WithGateway(req.Context(), "/app/tg-fnos-dl"))
+			}
+			f.Server.ServeHTTP(rec, req)
+			if rec.Code != 200 || !strings.Contains(rec.Body.String(), tc.wantBase) || rec.Header().Get("Content-Security-Policy") != "frame-ancestors 'self'" {
+				t.Fatalf("SPA 响应异常 %d %q %v", rec.Code, rec.Body.String(), rec.Header())
+			}
+		})
+	}
+
+	// 3. 模拟飞牛 nginx /app/ 网关剥离 Host 端口且不透传 X-Forwarded-Proto，登录、Cookie 作用域、WS 与登出均正常工作。
+	gwLogin := httptest.NewRequest("POST", "http://192.168.1.4/app/tg-fnos-dl/api/auth/login", strings.NewReader(creds))
+	gwLogin.Host = "192.168.1.4"
+	gwLogin.Header.Set("Origin", "https://192.168.1.4:8599")
+	gwLogin.Header.Set("X-Requested-With", "XMLHttpRequest")
+	gwLogin = gwLogin.WithContext(auth.WithGateway(gwLogin.Context(), "/app/tg-fnos-dl"))
+	rec := httptest.NewRecorder()
+	f.Server.ServeHTTP(rec, gwLogin)
+	if rec.Code != 200 {
+		t.Fatalf("网关登录失败 %d %s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	var sessionCookie *http.Cookie
+	for _, c := range cookies {
+		if c.Path != "/app/tg-fnos-dl/" {
+			t.Fatalf("网关 Cookie Path 应限定在前缀下，实际 %q (%s)", c.Path, c.Name)
+		}
+		if c.Name == auth.CookieName {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatal("缺少网关会话 Cookie")
+	}
+
+	// 4. 网关 WebSocket：合法同主机 HTTPS 来源成功升级，伪造外部来源被拒绝。
+	gwServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = "192.168.1.4"
+		f.Server.ServeHTTP(w, r.WithContext(auth.WithGateway(r.Context(), "/app/tg-fnos-dl")))
+	}))
+	t.Cleanup(gwServer.Close)
+	wsURL := "ws" + strings.TrimPrefix(gwServer.URL, "http") + "/app/tg-fnos-dl/ws"
+	d := websocket.Dialer{HandshakeTimeout: 3 * time.Second}
+	badConn, badRes, _ := d.Dial(wsURL, http.Header{"Origin": {"https://evil.example"}, "Cookie": {sessionCookie.Name + "=" + sessionCookie.Value}})
+	if badConn != nil {
+		badConn.Close()
+	}
+	if badRes == nil || badRes.StatusCode != 403 {
+		t.Fatalf("网关伪造 WS Origin 未拦截 %v", badRes)
+	}
+	okConn, okRes, err := d.Dial(wsURL, http.Header{"Origin": {"https://192.168.1.4:8599"}, "Cookie": {sessionCookie.Name + "=" + sessionCookie.Value}})
+	if err != nil || okRes == nil || okRes.StatusCode != 101 {
+		t.Fatalf("网关合法 WS 连接失败 %v %v", okRes, err)
+	}
+	okConn.Close()
+
+	// 5. 网关登出使用相同前缀 Path 清除 Cookie。
+	gwLogout := httptest.NewRequest("POST", "http://192.168.1.4/app/tg-fnos-dl/api/auth/logout", nil)
+	gwLogout.Host = "192.168.1.4"
+	gwLogout.Header.Set("Origin", "https://192.168.1.4:8599")
+	gwLogout.Header.Set("X-Requested-With", "XMLHttpRequest")
+	gwLogout.AddCookie(sessionCookie)
+	gwLogout = gwLogout.WithContext(auth.WithGateway(gwLogout.Context(), "/app/tg-fnos-dl"))
+	recLogout := httptest.NewRecorder()
+	f.Server.ServeHTTP(recLogout, gwLogout)
+	if recLogout.Code != 200 {
+		t.Fatalf("网关登出失败 %d %s", recLogout.Code, recLogout.Body.String())
+	}
+	for _, c := range recLogout.Result().Cookies() {
+		if c.Path != "/app/tg-fnos-dl/" || c.MaxAge >= 0 {
+			t.Fatalf("网关登出未正确清理 Cookie %+v", c)
+		}
+	}
+}

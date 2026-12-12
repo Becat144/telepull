@@ -3,17 +3,20 @@ package server
 import (
 	"bytes"
 	"embed"
+	"html"
 	"io/fs"
 	"net/http"
 	"path"
 	"strings"
 	"time"
+
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/auth"
 )
 
 //go:embed all:webdist
 var assets embed.FS
 
-func spa(w http.ResponseWriter, r *http.Request) {
+func (s *Server) spa(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" && r.Method != "HEAD" {
 		w.WriteHeader(405)
 		return
@@ -34,6 +37,13 @@ func spa(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 		}
 		return
+	}
+	if name == "index.html" {
+		base := "/"
+		if s.cfg.GatewayPrefix != "" && (auth.IsGateway(r.Context()) || hasMountedPrefix(r.Context())) {
+			base = s.cfg.GatewayPrefix + "/"
+		}
+		b = bytes.Replace(b, []byte("<head>"), []byte(`<head><base href="`+html.EscapeString(base)+`">`), 1)
 	}
 	if strings.HasPrefix(name, "assets/") {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")

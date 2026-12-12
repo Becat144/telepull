@@ -4,9 +4,10 @@
       "title": "TG 视频下载器",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
-      "protocol": "http",
-      "port": "18880",
-      "url": "/",
+      "protocol": "",
+      "gatewayPrefix": "/app/tg-fnos-dl",
+      "gatewaySocket": "app.sock",
+      "url": "/app/tg-fnos-dl/",
       "allUsers": false,
       "control": { "accessPerm": "readonly" }
     }

@@ -19,6 +19,8 @@ type Config struct {
 	AllowedRoots               []string
 	DefaultTarget              string
 	ServicePort                int
+	GatewaySocket              string
+	GatewayPrefix              string
 	AppEnv, TDLBin, EngineMode string
 	TLSCertFile, TLSKeyFile    string
 	TLSAutoSelfSigned          bool
@@ -34,12 +36,14 @@ func envOr(name, fallback string) string {
 
 func Load() (Config, error) {
 	c := Config{
-		PkgVar:      os.Getenv("TRIM_PKGVAR"),
-		AppEnv:      envOr("APP_ENV", "production"),
-		EngineMode:  envOr("ENGINE_MODE", "tdl"),
-		TDLBin:      envOr("TDL_BIN", "tdl"),
-		TLSCertFile: os.Getenv("TLS_CERT_FILE"),
-		TLSKeyFile:  os.Getenv("TLS_KEY_FILE"),
+		PkgVar:        os.Getenv("TRIM_PKGVAR"),
+		GatewaySocket: strings.TrimSpace(os.Getenv("TRIM_GATEWAY_SOCKET")),
+		GatewayPrefix: strings.TrimSpace(os.Getenv("TRIM_GATEWAY_PREFIX")),
+		AppEnv:        envOr("APP_ENV", "production"),
+		EngineMode:    envOr("ENGINE_MODE", "tdl"),
+		TDLBin:        envOr("TDL_BIN", "tdl"),
+		TLSCertFile:   os.Getenv("TLS_CERT_FILE"),
+		TLSKeyFile:    os.Getenv("TLS_KEY_FILE"),
 	}
 	auto, err := strconv.ParseBool(envOr("TLS_AUTO_SELF_SIGNED", "false"))
 	if err != nil {
@@ -60,6 +64,21 @@ func Load() (Config, error) {
 		return Config{}, errors.New("TRIM_SERVICE_PORT 端口无效")
 	}
 	c.ServicePort = int(port)
+	if c.GatewaySocket != "" {
+		if !filepath.IsAbs(c.GatewaySocket) || hasParent(c.GatewaySocket) {
+			return Config{}, errors.New("TRIM_GATEWAY_SOCKET 必须为绝对路径")
+		}
+		c.GatewaySocket = filepath.Clean(c.GatewaySocket)
+	}
+	if c.GatewayPrefix != "" {
+		p := strings.TrimRight(c.GatewayPrefix, "/")
+		if p != "" {
+			if !strings.HasPrefix(p, "/") || strings.Contains(p, "//") || strings.ContainsAny(p, " \t\r\n?#\"'<>\\") || hasParent(p) {
+				return Config{}, errors.New("TRIM_GATEWAY_PREFIX 前缀无效")
+			}
+		}
+		c.GatewayPrefix = p
+	}
 	if !filepath.IsAbs(c.PkgVar) || hasParent(c.PkgVar) {
 		return Config{}, errors.New("TRIM_PKGVAR 必须为绝对路径")
 	}

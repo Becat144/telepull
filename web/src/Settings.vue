@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ask } from './confirm'
 import { onMounted, ref } from 'vue'
-import { api, auth, post, refresh, run, signOut } from './api'
+import { api, post, refresh, run, signOut, transportSecure } from './api'
 import type { Settings } from './models'
 import Directory from './Directory.vue'
 import Layout from './Layout.vue'
@@ -45,7 +45,7 @@ async function logout(all:boolean) {
 }
 </script>
 <template>
-  <div v-if="!auth?.transport_secure" class="notice warn">当前使用 HTTP，管理员密码、代理地址和验证码会明文传输，建议通过 HTTPS 访问。</div>
+  <div v-if="!transportSecure" class="notice warn">当前使用 HTTP，管理员密码、代理地址和验证码会明文传输，建议通过 HTTPS 访问。</div>
   <nav class="tabs"><button v-for="(name,i) in tabs" :key="name" :class="{chosen:tab===i}" @click="tab=i">{{ name }}</button></nav>
   <form v-if="tab===0 && values" class="settings-grid" @submit.prevent="save">
     <section class="panel stack">

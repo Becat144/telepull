@@ -1,7 +1,15 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import type { Auth, Dashboard, Page, Progress } from './models'
 
+export const appBase = (() => {
+  const href = document.querySelector('base')?.getAttribute('href') || '/'
+  if (!href.startsWith('/')) return '/'
+  return href.endsWith('/') ? href : href + '/'
+})()
+export const appUrl = (path: string) => appBase + path.replace(/^\/+/, '')
+
 export const auth = ref<Auth>()
+export const transportSecure = computed(() => Boolean(auth.value?.transport_secure) || location.protocol === 'https:')
 export const dashboard = ref<Dashboard>()
 export const connected = ref(false)
 export const speed = ref(0)
@@ -21,7 +29,7 @@ export async function api<T = unknown>(path: string, method = 'GET', body?: unkn
   const headers = new Headers()
   if (method !== 'GET') headers.set('X-Requested-With', 'XMLHttpRequest')
   if (body !== undefined && !upload) headers.set('Content-Type', 'application/json')
-  const response = await fetch('/api/' + path, {
+  const response = await fetch(appUrl('api/' + path), {
     method, headers, signal, credentials: 'same-origin', cache:'no-store',
     body: upload ? body : JSON.stringify(body),
   })
@@ -82,7 +90,7 @@ export async function refresh() {
 }
 function connect() {
   if (!auth.value?.authenticated || socket) return
-  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws')
+  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + appUrl('ws'))
   socket = ws
   ws.onopen = () => { if (socket === ws) connected.value = true }
   ws.onmessage = ({ data }) => {

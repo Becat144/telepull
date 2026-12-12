@@ -40,10 +40,10 @@ func TestFPKManifest(t *testing.T) {
 		values[k] = strings.TrimSpace(v)
 	}
 	for k, want := range map[string]string{
-		"appname": "tg-fnos-dl", "version": "1.0.0", "display_name": "TG 视频下载器",
+		"appname": "tg-fnos-dl", "version": "1.0.1", "display_name": "TG 视频下载器",
 		"desc":   "飞牛 NAS 原生免 API 凭证 Telegram 视频自动同步、历史批量下载与飞牛影视归档工具",
 		"source": "thirdparty", "platform": "x86", "os_min_version": "1.2.0",
-		"service_port": "18880", "checkport": "true", "ctl_stop": "true",
+		"reloadui": "yes", "service_port": "18880", "checkport": "true", "ctl_stop": "true",
 		"desktop_uidir": "ui", "desktop_applaunchname": "tg-fnos-dl.main",
 	} {
 		if values[k] != want {
@@ -74,13 +74,13 @@ func TestFPKConfig(t *testing.T) {
 		t.Fatal("缺少默认共享目录")
 	}
 	var ui map[string]map[string]struct {
-		Title, Icon, Type, Protocol, Port, URL string
-		AllUsers                               *bool
-		Control                                struct{ AccessPerm string }
+		Title, Icon, Type, Protocol, GatewayPrefix, GatewaySocket, URL string
+		AllUsers                                                       *bool
+		Control                                                        struct{ AccessPerm string }
 	}
 	read("app/ui/config", &ui)
 	e := ui[".url"]["tg-fnos-dl.main"]
-	if e.Title != "TG 视频下载器" || e.Icon != "images/icon_{0}.png" || e.Type != "iframe" || e.Protocol != "http" || e.Port != "18880" || e.URL != "/" || e.AllUsers == nil || *e.AllUsers || e.Control.AccessPerm != "readonly" {
+	if e.Title != "TG 视频下载器" || e.Icon != "images/icon_{0}.png" || e.Type != "iframe" || e.Protocol != "" || e.GatewayPrefix != "/app/tg-fnos-dl" || e.GatewaySocket != "app.sock" || e.URL != "/app/tg-fnos-dl/" || e.AllUsers == nil || *e.AllUsers || e.Control.AccessPerm != "readonly" {
 		t.Fatalf("入口配置无效 %+v", e)
 	}
 	var wizard []struct {

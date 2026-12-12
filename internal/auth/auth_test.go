@@ -226,3 +226,47 @@ func TestCSRFAndCSP(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayOriginAndCookiePath(t *testing.T) {
+	next := CSRF(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	for _, tc := range []struct {
+		name, host, origin string
+		gateway            bool
+		want               int
+		wantWS             bool
+	}{
+		{"gateway-http-port", "192.168.1.4", "http://192.168.1.4:8499", true, 204, true},
+		{"gateway-https-port", "192.168.1.4", "https://192.168.1.4:8599", true, 204, true},
+		{"gateway-fnconnect-https", "nas.fnos.net", "https://nas.fnos.net", true, 204, true},
+		{"gateway-ipv6", "[::1]", "https://[::1]:8599", true, 204, true},
+		{"gateway-host-with-port-mismatch", "192.168.1.4:8499", "http://192.168.1.4:9999", true, 403, false},
+		{"gateway-evil-host", "192.168.1.4", "https://192.168.1.4.evil.test", true, 403, false},
+		{"direct-no-port-rejected", "192.168.1.4", "http://192.168.1.4:8499", false, 403, false},
+		{"direct-https-on-http-rejected", "192.168.1.4:18880", "https://192.168.1.4:18880", false, 403, false},
+		{"direct-exact-ok", "192.168.1.4:18880", "http://192.168.1.4:18880", false, 204, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "http://"+tc.host+"/api/auth/login", nil)
+			r.Host = tc.host
+			r.Header.Set("Origin", tc.origin)
+			r.Header.Set("X-Requested-With", "XMLHttpRequest")
+			if tc.gateway {
+				r = r.WithContext(WithGateway(r.Context(), "/app/tg-fnos-dl"))
+			}
+			w := httptest.NewRecorder()
+			next.ServeHTTP(w, r)
+			if w.Code != tc.want {
+				t.Fatalf("CSRF = %d，期望 %d", w.Code, tc.want)
+			}
+			if got := CheckOrigin(r); got != tc.wantWS {
+				t.Fatalf("CheckOrigin = %v，期望 %v", got, tc.wantWS)
+			}
+		})
+	}
+	if CookiePath(context.Background()) != "/" {
+		t.Fatal("直连默认 CookiePath 应为 /")
+	}
+	if got := CookiePath(WithGateway(context.Background(), "/app/tg-fnos-dl")); got != "/app/tg-fnos-dl/" {
+		t.Fatalf("网关 CookiePath = %q", got)
+	}
+}

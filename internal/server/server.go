@@ -26,7 +26,18 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
-var Version = "1.0.0"
+var Version = "1.0.1"
+
+type mountedPrefixKey struct{}
+
+func withMountedPrefix(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mountedPrefixKey{}, true)
+}
+
+func hasMountedPrefix(ctx context.Context) bool {
+	ok, _ := ctx.Value(mountedPrefixKey{}).(bool)
+	return ok
+}
 
 type M = map[string]any
 
@@ -146,8 +157,8 @@ func (s *Server) routes() http.Handler {
 	root.Handle("/api/", s.auth.Require(private))
 	root.Handle("/api", s.auth.Require(http.NotFoundHandler()))
 	root.Handle("/ws", s.auth.Require(http.HandlerFunc(s.socket)))
-	root.HandleFunc("/", spa)
-	return auth.CSRF(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	root.HandleFunc("/", s.spa)
+	inner := auth.CSRF(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" && r.Method != "HEAD" {
 			rec := &writeResult{ResponseWriter: w, status: 200}
 			w = rec
@@ -172,6 +183,29 @@ func (s *Server) routes() http.Handler {
 		}
 		root.ServeHTTP(w, r)
 	}))
+	prefix := s.cfg.GatewayPrefix
+	if prefix == "" {
+		return inner
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == prefix && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			target := prefix + "/"
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, prefix+"/") {
+			r2 := r.Clone(withMountedPrefix(r.Context()))
+			r2.URL.Path = strings.TrimPrefix(r.URL.Path, prefix)
+			if r2.URL.RawPath != "" && strings.HasPrefix(r2.URL.RawPath, prefix+"/") {
+				r2.URL.RawPath = strings.TrimPrefix(r2.URL.RawPath, prefix)
+			}
+			r = r2
+		}
+		inner.ServeHTTP(w, r)
+	})
 }
 
 type writeResult struct {
@@ -274,7 +308,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, e)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "csrf_token", Path: "/", Value: base64.RawURLEncoding.EncodeToString(b[:]), SameSite: http.SameSiteLaxMode, Secure: secure(r), MaxAge: 7 * 86400})
+	http.SetCookie(w, &http.Cookie{Name: "csrf_token", Path: auth.CookiePath(r.Context()), Value: base64.RawURLEncoding.EncodeToString(b[:]), SameSite: http.SameSiteLaxMode, Secure: secure(r), MaxAge: 7 * 86400})
 	respond(w, nil, nil)
 }
 
@@ -308,8 +342,9 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.RUnlock()
 	w.Header().Del("Set-Cookie")
+	cookiePath := auth.CookiePath(r.Context())
 	for _, name := range []string{auth.CookieName, "csrf_token"} {
-		http.SetCookie(w, &http.Cookie{Name: name, Value: "", MaxAge: -1, Path: "/", Secure: secure(r), HttpOnly: name == auth.CookieName, SameSite: http.SameSiteLaxMode})
+		http.SetCookie(w, &http.Cookie{Name: name, Value: "", MaxAge: -1, Path: cookiePath, Secure: secure(r), HttpOnly: name == auth.CookieName, SameSite: http.SameSiteLaxMode})
 	}
 	respond(w, nil, nil)
 }

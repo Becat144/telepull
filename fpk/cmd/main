@@ -4,6 +4,8 @@ umask 077
 unset wizard_admin_password wizard_proxy_url
 [[ ${TRIM_PKGVAR:-} == /* && $TRIM_PKGVAR != / && ${TRIM_APPDEST:-} == /* ]] || exit 1
 pidfile="$TRIM_PKGVAR/app.pid"
+sockfile="$TRIM_PKGVAR/app.sock"
+socklink="$TRIM_APPDEST/app.sock"
 bin="$TRIM_APPDEST/bin/tg-fnos-dl"
 
 fail() {
@@ -22,11 +24,11 @@ matches() {
 }
 
 running() {
-    [[ -f $pidfile ]] && pid=$(<"$pidfile") && matches "$pid"
+    [[ -f $pidfile ]] && pid=$(<"$pidfile") && matches "$pid" && [[ -S $sockfile && -L $socklink ]]
 }
 
 stop() {
-    if running; then
+    if [[ -f $pidfile ]] && pid=$(<"$pidfile") && matches "$pid"; then
         kill -TERM "$pid" 2>/dev/null || ! matches "$pid" || fail '无法停止服务'
         for ((i=0; i<15; i++)); do
             matches "$pid" || break
@@ -36,35 +38,43 @@ stop() {
             kill -KILL -- "-$pid" 2>/dev/null || ! matches "$pid" || fail '无法终止服务进程组'
         fi
     fi
-    rm -f -- "$pidfile"
+    rm -f -- "$pidfile" "$sockfile" "$socklink"
 }
 
 start() {
     if running; then return 0; fi
+    stop
     mkdir -p -- "$TRIM_PKGVAR"/{db,tdl_home,tmp,logs}
     # fnOS 的 var 入口可能是软链，服务只接受真实的私有目录。
     TRIM_PKGVAR=$(realpath -e -- "$TRIM_PKGVAR")
+    pidfile="$TRIM_PKGVAR/app.pid"
+    sockfile="$TRIM_PKGVAR/app.sock"
     export TRIM_PKGVAR
     export APP_ENV=production TDL_BIN="$TRIM_APPDEST/bin/tdl"
     export TRIM_SERVICE_PORT="${TRIM_SERVICE_PORT:-18880}"
+    export TRIM_GATEWAY_SOCKET="$sockfile"
+    export TRIM_GATEWAY_PREFIX="/app/tg-fnos-dl"
     if [[ -n ${TRIM_DATA_ACCESSIBLE_PATHS:-} ]]; then
         export TRIM_DATA_SHARE_PATHS="${TRIM_DATA_SHARE_PATHS:+$TRIM_DATA_SHARE_PATHS:}$TRIM_DATA_ACCESSIBLE_PATHS"
     fi
     [[ -x $bin && -x $TDL_BIN ]] || fail '应用程序或 tdl 不可执行'
+    ln -sfn -- "$sockfile" "$socklink" || fail '无法创建飞牛网关套接字链接'
     # 独立会话让 PID 同时成为进程组号。关闭锁描述符，避免子进程阻塞后续停服。
     setsid "$bin" serve 9>&- </dev/null >/dev/null 2>>"$TRIM_PKGVAR/logs/stderr.log" &
     pid=$!
     printf '%s\n' "$pid" > "$pidfile" || { kill -TERM "$pid"; exit 1; }
     for ((i=0; i<60; i++)); do
         kill -0 "$pid" 2>/dev/null || break
-        if matches "$pid" && curl --noproxy '*' -fs --max-time 1 \
-            "http://127.0.0.1:$TRIM_SERVICE_PORT/api/health" >/dev/null && matches "$pid"; then
+        if matches "$pid" && [[ -S $sockfile && -L $socklink ]] && \
+            curl --noproxy '*' -fs --max-time 1 "http://127.0.0.1:$TRIM_SERVICE_PORT/api/health" >/dev/null && \
+            curl --noproxy '*' --unix-socket "$socklink" -fs --max-time 1 "http://localhost/app/tg-fnos-dl/api/health" >/dev/null && \
+            matches "$pid"; then
             return 0
         fi
         sleep 0.5
     done
     stop
-    fail '服务启动失败，请检查端口、安装参数及 logs/app.log'
+    fail '服务启动失败，请检查端口、网关套接字、安装参数及 logs/app.log'
 }
 
 case ${1:-} in
