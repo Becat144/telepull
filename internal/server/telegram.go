@@ -36,17 +36,33 @@ func (s *Server) telegramStatus() M {
 	row, _ := s.db.Setting("bound_telegram_user_id")
 	id, _ := strconv.ParseInt(row.Value, 10, 64)
 	proxy := ""
+	hasAuth := false
 	if s.proxy != "" {
 		if u, e := url.Parse(s.proxy); e == nil {
+			hasAuth = u.User != nil
 			u.User = nil
 			proxy = u.String()
 		}
 	}
-	return M{"online": s.sessions != nil, "bound_telegram_user_id": id, "dual_session": s.dual, "download_online": s.downloadOnline, "error": s.sessionError, "proxy_url": proxy}
+	return M{"online": s.sessions != nil, "bound_telegram_user_id": id, "dual_session": s.dual, "download_online": s.downloadOnline, "error": s.sessionError, "proxy_url": proxy, "proxy_has_auth": hasAuth}
 }
 
 type proxyRequest struct {
-	URL *string `json:"proxy_url"`
+	URL      *string `json:"proxy_url"`
+	KeepAuth bool    `json:"keep_auth"`
+}
+
+func mergeProxyAuth(raw, existing string) string {
+	if raw == "" || existing == "" {
+		return raw
+	}
+	nu, e1 := url.Parse(raw)
+	ou, e2 := url.Parse(existing)
+	if e1 != nil || e2 != nil || nu.User != nil || ou.User == nil {
+		return raw
+	}
+	nu.User = ou.User
+	return nu.String()
 }
 
 func (s *Server) saveProxy(w http.ResponseWriter, r *http.Request) {
@@ -57,14 +73,18 @@ func (s *Server) saveProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	raw := *req.URL
+	if req.KeepAuth {
+		raw = mergeProxyAuth(raw, s.proxy)
+	}
 	if s.bindCancel != nil {
 		s.bindCancel()
 	}
-	if e := SaveProxy(r.Context(), s.db, s.cfg.SecretKey, *req.URL); e != nil {
+	if e := SaveProxy(r.Context(), s.db, s.cfg.SecretKey, raw); e != nil {
 		fail(w, 400, e)
 		return
 	}
-	if e := s.setProxy(*req.URL); e != nil {
+	if e := s.setProxy(raw); e != nil {
 		fail(w, 400, e)
 		return
 	}
@@ -91,6 +111,9 @@ func (s *Server) testProxy(w http.ResponseWriter, r *http.Request) {
 	raw := s.proxy
 	if req.URL != nil {
 		raw = *req.URL
+		if req.KeepAuth {
+			raw = mergeProxyAuth(raw, s.proxy)
+		}
 	}
 	if e := tdl.ValidateProxy(raw); e != nil {
 		fail(w, 400, e)

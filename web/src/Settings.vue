@@ -10,7 +10,7 @@ import Categories from './Categories.vue'
 import Account from './Account.vue'
 import ProxyForm from './Proxy.vue'
 import FileIndex from './FileIndex.vue'
-const tabs=['下载与归档','代理与账号','文件索引','管理安全']
+const tabs=['下载与归档','网络与代理','Telegram 账号','文件索引','管理安全']
 const tab=ref(0)
 const values=ref<Settings>()
 const origins=ref('')
@@ -27,9 +27,9 @@ async function save() {
   if (!values.value || busy.value) return
   busy.value=true
   await run(async () => {
-    const body=tab.value===3 ? {frame_ancestors:origins.value.split('\n').map(s=>s.trim()).filter(Boolean)} : {...values.value,frame_ancestors:undefined}
+    const body=tab.value===4 ? {frame_ancestors:origins.value.split('\n').map(s=>s.trim()).filter(Boolean)} : {...values.value,frame_ancestors:undefined}
     const updated=await api<Settings>('settings','PUT',body)
-    if (tab.value!==3) values.value=updated
+    if (tab.value!==4) values.value=updated
     await refresh()
   },'设置已保存')
   busy.value=false
@@ -82,12 +82,10 @@ async function logout(all:boolean) {
     </section>
     <Categories v-model="values.categories" :busy="busy" @reorg="reorg"/>
   </form>
-  <div v-if="tab===1" class="settings-grid">
-    <section class="panel stack"><h2>网络代理</h2><ProxyForm/></section>
-    <section class="panel stack"><h2>Telegram 账号</h2><Account/></section>
-  </div>
-  <FileIndex v-if="tab===2"/>
-  <div v-if="tab===3" class="settings-grid">
+  <ProxyForm v-if="tab===1"/>
+  <section v-if="tab===2" class="panel stack"><h2>Telegram 账号</h2><Account/></section>
+  <FileIndex v-if="tab===3"/>
+  <div v-if="tab===4" class="settings-grid">
     <form class="panel stack" @submit.prevent="logout(false)">
       <h2>修改管理员密码</h2>
       <label>当前密码<input v-model="current" autocomplete="current-password" type="password" required></label>

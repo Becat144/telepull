@@ -1,50 +1,233 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { Activity, ArrowRight } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { Activity, ArrowRight, RefreshCw } from 'lucide-vue-next'
 import { api, dashboard, post, refresh, run } from './api'
 import type { ConnectionTest } from './models'
-defineProps<{ wizard?:boolean }>()
-const emit = defineEmits<{ next:[] }>()
-const proxy = ref('')
-const direct = ref(false)
+
+const props = defineProps<{ wizard?: boolean }>()
+const emit = defineEmits<{ next: [] }>()
+
+type Mode = 'direct' | 'socks5' | 'http' | 'https'
+const mode = ref<Mode>('direct')
+const host = ref('')
+const port = ref('')
+const username = ref('')
+const password = ref('')
+const keepAuth = ref(false)
+const trusted = ref(true)
+const savedNotice = ref('')
 const test = ref<ConnectionTest>()
+const testing = ref(false)
 const busy = ref(false)
-async function action(save: boolean) {
+const dirty = ref(false)
+
+const hasSavedAuth = computed(() => Boolean(dashboard.value?.telegram.proxy_has_auth))
+const savedSummary = computed(() => {
+  const raw = dashboard.value?.telegram.proxy_url || ''
+  if (!raw) return '直连（不使用代理）'
+  try {
+    const u = new URL(raw)
+    const proto = u.protocol.replace(':', '').toUpperCase()
+    const authTag = hasSavedAuth.value ? ' · 已配置认证' : ''
+    return `${proto} · ${u.host}${authTag}`
+  } catch {
+    return raw
+  }
+})
+
+function syncFromSaved(force = false) {
+  if (dirty.value && !force) return
+  const raw = dashboard.value?.telegram.proxy_url || ''
+  username.value = ''
+  password.value = ''
+  keepAuth.value = Boolean(dashboard.value?.telegram.proxy_has_auth)
+  if (!raw) {
+    mode.value = 'direct'
+    host.value = ''
+    port.value = ''
+    trusted.value = true
+    return
+  }
+  try {
+    const u = new URL(raw)
+    const scheme = u.protocol.replace(':', '').toLowerCase()
+    mode.value = scheme === 'socks5' || scheme === 'http' || scheme === 'https' ? scheme : 'socks5'
+    host.value = u.hostname.replace(/^\[|\]$/g, '')
+    port.value = u.port || ''
+    trusted.value = true
+  } catch {
+    mode.value = 'socks5'
+    host.value = ''
+    port.value = ''
+  }
+}
+
+watch(
+  () => [dashboard.value?.telegram.proxy_url, dashboard.value?.telegram.proxy_has_auth],
+  () => syncFromSaved(false),
+  { immediate: true },
+)
+
+function markDirty() {
+  dirty.value = true
+  savedNotice.value = ''
+  test.value = undefined
+}
+
+function buildPayload(): { proxy_url: string; keep_auth?: boolean } {
+  if (mode.value === 'direct') return { proxy_url: '' }
+  const h = host.value.trim()
+  const p = Number(String(port.value).trim())
+  if (!h) throw new Error('请填写代理主机地址')
+  if (!Number.isInteger(p) || p < 1 || p > 65535) throw new Error('端口必须为 1–65535 的整数')
+  if (!trusted.value) throw new Error('请先确认此上游代理可信')
+  const formattedHost = h.includes(':') && !h.startsWith('[') ? `[${h}]` : h
+  const user = username.value.trim()
+  const pass = password.value
+  if (!user && pass) throw new Error('填写代理密码时需同时填写用户名')
+  let authPart = ''
+  let keep = false
+  if (user) {
+    authPart = encodeURIComponent(user) + (pass ? ':' + encodeURIComponent(pass) : '') + '@'
+  } else if (keepAuth.value && hasSavedAuth.value) {
+    keep = true
+  }
+  const url = `${mode.value}://${authPart}${formattedHost}:${p}`
+  return keep ? { proxy_url: url, keep_auth: true } : { proxy_url: url }
+}
+
+async function save() {
   if (busy.value) return
   busy.value = true
-  const body = direct.value ? {proxy_url:''} : proxy.value ? {proxy_url:proxy.value} : {}
   await run(async () => {
-    if (save) {
-      if ('proxy_url' in body) await api('telegram/proxy','PUT',body)
-      proxy.value = ''
-      direct.value = false
-      await refresh()
-      emit('next')
-    } else {
-      test.value = undefined
-      test.value = await post<ConnectionTest>('telegram/proxy/test',body)
-    }
-  },save ? '网络设置已保存' : undefined)
+    const body = buildPayload()
+    await api('telegram/proxy', 'PUT', body)
+    dirty.value = false
+    await refresh()
+    syncFromSaved(true)
+    savedNotice.value = '网络设置已保存'
+    emit('next')
+  }, props.wizard ? '网络设置已保存' : undefined)
+  busy.value = false
+}
+
+async function diagnose() {
+  if (busy.value || testing.value) return
+  testing.value = true
+  await run(async () => {
+    const body = dirty.value ? buildPayload() : {}
+    test.value = undefined
+    test.value = await post<ConnectionTest>('telegram/proxy/test', body)
+  })
+  testing.value = false
+}
+
+async function reloadStatus() {
+  if (busy.value) return
+  busy.value = true
+  await run(async () => {
+    await refresh()
+    dirty.value = false
+    syncFromSaved(true)
+    savedNotice.value = ''
+  })
   busy.value = false
 }
 </script>
 <template>
-  <form class="stack" @submit.prevent="action(true)">
-    <label>代理地址
-      <input v-model.trim="proxy" type="password" autocomplete="off" :disabled="direct" placeholder="socks5://主机:端口 或 http://主机:端口" @input="test=undefined">
-      <small>留空保留当前连接方式 · {{ dashboard?.telegram.proxy_url || '直接连接' }}</small>
-    </label>
-    <label class="check"><input v-model="direct" type="checkbox" @change="test=undefined">使用直连并移除已保存的代理</label>
-    <div v-if="test" class="row notice">
-      <span v-if="test.error" class="danger">{{ test.error }}</span>
-      <span v-if="test.direct">直连</span>
-      <span v-else>代理 {{ test.proxy_ok ? '正常' : '未连通' }}</span>
-      <span>数据中心 {{ test.dc_ok ? test.rtt_ms+' ms' : '未连通' }}</span>
-      <span>会话 {{ test.rpc_ok ? '正常' : dashboard?.telegram.online ? '未连通' : '登录后检测' }}</span>
+  <div class="stack">
+    <div v-if="!wizard" class="row split">
+      <div>
+        <small>飞牛应用 · 出站网络</small>
+        <h2>网络与代理</h2>
+      </div>
+      <button type="button" :disabled="busy" @click="reloadStatus"><RefreshCw />刷新状态</button>
     </div>
-    <div class="row split">
-      <button type="button" :disabled="busy" @click="action(false)"><Activity/>测试连接</button>
-      <button class="primary" :disabled="busy">{{ busy ? '处理中…' : wizard ? '下一步' : '保存网络设置' }}<ArrowRight v-if="wizard"/></button>
+    <div v-if="savedNotice && !wizard" class="notice ok">{{ savedNotice }}</div>
+
+    <div :class="wizard ? 'stack' : 'settings-grid'">
+      <form :class="wizard ? 'stack' : 'panel stack'" @submit.prevent="save">
+        <h2 v-if="!wizard">出站连接</h2>
+        <label>连接方式
+          <select v-model="mode" @change="markDirty">
+            <option value="direct">直连（不使用代理）</option>
+            <option value="socks5">SOCKS5</option>
+            <option value="http">HTTP</option>
+            <option value="https">HTTPS</option>
+          </select>
+        </label>
+
+        <fieldset v-if="mode !== 'direct'" class="proxy-group stack">
+          <legend>上游代理</legend>
+          <div class="grid2">
+            <label>代理主机
+              <input v-model.trim="host" placeholder="127.0.0.1 或局域网 IP" autocomplete="off" required @input="markDirty">
+            </label>
+            <label>端口
+              <input v-model="port" type="number" min="1" max="65535" placeholder="7890" required @input="markDirty">
+            </label>
+          </div>
+          <div class="grid2">
+            <label>用户名
+              <input v-model.trim="username" autocomplete="off" :placeholder="keepAuth && hasSavedAuth ? '已保存（留空保持不变）' : '可选'" @input="markDirty">
+            </label>
+            <label>代理密码
+              <input v-model="password" type="password" autocomplete="off" :placeholder="keepAuth && hasSavedAuth ? '已保存（留空保持不变）' : '可选'" @input="markDirty">
+            </label>
+          </div>
+          <small>留空表示不使用密码。</small>
+          <label v-if="hasSavedAuth && !username" class="check">
+            <input v-model="keepAuth" type="checkbox" @change="markDirty">
+            保留已保存的代理认证凭据（取消勾选并留空将清除认证）
+          </label>
+          <label class="check">
+            <input v-model="trusted" type="checkbox" @change="savedNotice = ''">
+            我确认此代理位于本机或局域网
+          </label>
+          <small>
+            {{ mode.toUpperCase() }} 上游代理将转发 Telegram MTProto 流量。请确认您信任此代理；与本机 Clash for fnos 同机部署可填 <code>127.0.0.1</code> 和 <code>7890</code>。
+          </small>
+        </fieldset>
+        <small v-else>当前将直接连接 Telegram 官方数据中心，不使用上游代理。</small>
+
+        <div class="row split">
+          <button v-if="wizard" type="button" :disabled="busy || testing" @click="diagnose"><Activity />{{ testing ? '测试中…' : '测试连通性' }}</button>
+          <button class="primary" :disabled="busy || testing">
+            {{ busy ? '正在保存…' : wizard ? '保存并下一步' : '保存网络设置' }}
+            <ArrowRight v-if="wizard" />
+          </button>
+        </div>
+      </form>
+
+      <section :class="wizard ? 'inset stack' : 'panel stack'">
+        <h2>连通性诊断</h2>
+        <small>以{{ dirty ? '当前表单' : '当前已保存' }}设置连接 Telegram 官方数据中心。</small>
+        <div class="diag-block">
+          <small>状态</small>
+          <strong v-if="testing">正在测试连通性…</strong>
+          <strong v-else-if="!test">尚未测试</strong>
+          <strong v-else-if="test.dc_ok && !test.error" class="diag-ok">连接正常（{{ test.rtt_ms }} ms）</strong>
+          <strong v-else class="diag-err">连接异常</strong>
+          <small>当前已保存：{{ savedSummary }}</small>
+        </div>
+        <div v-if="test" class="stack tight">
+          <div class="row">
+            <span class="pill" :class="test.direct || test.proxy_ok ? 'completed' : 'failed'">
+              {{ test.direct ? '直连出口' : test.proxy_ok ? '代理握手正常' : '代理未连通' }}
+            </span>
+            <span class="pill" :class="test.dc_ok ? 'completed' : 'failed'">
+              数据中心 {{ test.dc_ok ? test.rtt_ms + ' ms' : '未连通' }}
+            </span>
+            <span class="pill" :class="test.rpc_ok ? 'completed' : ''">
+              会话 {{ test.rpc_ok ? '在线' : dashboard?.telegram.online ? '未连通' : '登录后检测' }}
+            </span>
+          </div>
+          <p v-if="test.error" class="danger">{{ test.error }}</p>
+        </div>
+        <div v-if="!wizard" class="row">
+          <button type="button" :disabled="busy || testing" @click="diagnose"><Activity />{{ testing ? '测试中…' : '测试连通性' }}</button>
+        </div>
+      </section>
     </div>
-  </form>
+  </div>
 </template>

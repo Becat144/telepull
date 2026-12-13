@@ -65,6 +65,12 @@ progress.low::-webkit-progress-value {background:var(--red)}
 .stack.tight {gap:10px}
 .grid2,.settings-grid {grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
 .span2 {grid-column:1/-1}
+.proxy-group {border:1px solid var(--edge);border-radius:10px;padding:14px 16px 16px;margin:0;min-width:0}
+.proxy-group legend {padding:0 6px;font-size:12.5px;color:var(--muted);font-weight:500}
+.notice.ok {background:var(--mint);color:var(--green);border-color:color-mix(in srgb,var(--green) 24%,transparent)}
+.diag-block {display:grid;gap:4px}
+.diag-ok {color:var(--green)}
+.diag-err {color:var(--red)}
 .row,.check,.toolbar,.actions,.pager,.record,.selection,.brand,.steps,.rate,.aside-foot {display:flex;align-items:center;gap:12px}
 .row,.toolbar,.actions {flex-wrap:wrap}
 .check {gap:7px;font-size:13px;cursor:pointer}

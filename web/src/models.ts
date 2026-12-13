@@ -2,7 +2,7 @@ export interface Page<T> { items: T[]; total: number }
 export interface Auth { authenticated: boolean; setup_required: boolean; setup_allowed: boolean; transport_secure: boolean }
 export interface Telegram {
   online: boolean; dual_session: boolean; download_online: boolean
-  bound_telegram_user_id: number; proxy_url: string; error: string
+  bound_telegram_user_id: number; proxy_url: string; proxy_has_auth?: boolean; error: string
 }
 export interface ConnectionTest { error?:string; direct: boolean; proxy_ok: boolean; dc_ok: boolean; rpc_ok: boolean; rtt_ms: number }
 export interface Rule {

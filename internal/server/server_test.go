@@ -177,12 +177,13 @@ func TestConfigurationAndSecurityHeaders(t *testing.T) {
 	}
 	f.request("PUT", "telegram/proxy", `{"proxy_url":"socks5://demo:hidden@127.0.0.1:1080"}`, 200)
 	f.request("PUT", "telegram/proxy", `{"proxy_url":"file:///tmp"}`, 400)
-	if b := f.request("GET", "telegram/status", "", 200); strings.Contains(b, "hidden") || strings.Contains(b, "demo") || !strings.Contains(b, "127.0.0.1:1080") {
-		t.Fatal("代理脱敏失败")
+	if b := f.request("GET", "telegram/status", "", 200); strings.Contains(b, "hidden") || strings.Contains(b, "demo") || !strings.Contains(b, "127.0.0.1:1080") || !strings.Contains(b, `"proxy_has_auth":true`) {
+		t.Fatal("代理脱敏失败", b)
 	}
+	f.request("PUT", "telegram/proxy", `{"proxy_url":"socks5://127.0.0.1:7890","keep_auth":true}`, 200)
 	restored := Server{cfg: f.cfg, db: f.db, api: mock.New()}
-	if err := restored.loadSettings(); err != nil || restored.settings.Limit != 5 || !strings.Contains(restored.proxy, "hidden") {
-		t.Fatal("配置还原失败", err)
+	if err := restored.loadSettings(); err != nil || restored.settings.Limit != 5 || !strings.Contains(restored.proxy, "demo:hidden@127.0.0.1:7890") {
+		t.Fatal("配置还原或凭据保留失败", err, restored.proxy)
 	}
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "https://localhost/api/auth/status", nil)
