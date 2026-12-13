@@ -313,3 +313,59 @@ func TestRenderBudgetAndTraversal(t *testing.T) {
 		}
 	}
 }
+
+func TestCategoryRulesAndPath(t *testing.T) {
+	cfg := CategoryConfig{
+		Enabled:       true,
+		FallbackMode:  "uncategorized",
+		Uncategorized: "其他",
+		Rules: []CategoryRule{
+			{Name: "风光摄影", Tags: []string{"#风光", "延时"}, Keywords: []string{"日落"}},
+			{Name: "旅行记录", Tags: []string{"旅行", "Vlog"}},
+		},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []CategoryConfig{
+		{Enabled: true, FallbackMode: "bad"},
+		{Enabled: true, Uncategorized: "../escape"},
+		{Enabled: true, Rules: []CategoryRule{{Name: "a/b", Tags: []string{"x"}}}},
+		{Enabled: true, Rules: []CategoryRule{{Name: "空规则"}}},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Fatalf("应拒绝非法分类配置 %+v", bad)
+		}
+	}
+	m1 := RawMessage{MsgID: 1, Caption: "海边视频 #vlog #风光", FileName: "1.mp4"}
+	if got := cfg.Classify(m1); got != "风光摄影" {
+		t.Fatalf("按顺序应命中第一条分类，得到 %q", got)
+	}
+	m2 := RawMessage{MsgID: 2, Caption: "周末日记", FileName: "海边日落.mp4"}
+	if got := cfg.Classify(m2); got != "风光摄影" {
+		t.Fatalf("关键词应命中分类，得到 %q", got)
+	}
+	m3 := RawMessage{MsgID: 3, Caption: "普通视频 #随拍", FileName: "3.mp4"}
+	if got := cfg.Classify(m3); got != "其他" {
+		t.Fatalf("未命中应回退未分类，得到 %q", got)
+	}
+	cfg.FallbackMode = "primary_tag"
+	if got := cfg.Classify(m3); got != "随拍" {
+		t.Fatalf("primary_tag 兜底应取首标签，得到 %q", got)
+	}
+	cfg.FallbackMode = "none"
+	if got := cfg.Classify(m3); got != "" {
+		t.Fatalf("none 兜底应返回空串，得到 %q", got)
+	}
+	o := pathOptions()
+	o.Mode = "movie"
+	o.Category = "风光摄影"
+	got, err := RenderTargetPath(o)
+	if err != nil || filepath.ToSlash(got) != "out/频道/风光摄影/[风景] 海岸_12/[风景] 海岸_12.mp4" {
+		t.Fatalf("带分类归档路径异常 %q %v", got, err)
+	}
+	o.Category = "../逃逸"
+	if _, err := RenderTargetPath(o); err == nil {
+		t.Fatal("越界分类名未被拒绝")
+	}
+}

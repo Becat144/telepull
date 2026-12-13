@@ -10,9 +10,18 @@ export interface Rule {
   min_duration_sec: number; max_duration_sec: number; exclude_regex: string
   exclude_keywords: string[]; include_keywords: string[]
 }
+export interface CategoryRule {
+  name: string; tags: string[]; keywords?: string[]
+}
+export interface CategoryConfig {
+  enabled: boolean; fallback_mode: string; uncategorized: string; rules: CategoryRule[]
+}
+export interface ReorgSummary {
+  renamed: number; refreshed: number; skipped: number; notes?: string[]
+}
 export interface Settings {
   limit: number; threads: number; min_free_mb: number; default_target: string
-  media_mode: string; naming_template: string; rule: Rule; ffmpeg_path: string; frame_ancestors: string[]
+  media_mode: string; naming_template: string; rule: Rule; categories: CategoryConfig; ffmpeg_path: string; frame_ancestors: string[]
 }
 export interface Dialog { peer_key: string; peer_type: string; title: string; username: string }
 export interface Source extends Dialog {

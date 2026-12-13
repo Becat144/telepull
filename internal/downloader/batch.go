@@ -14,6 +14,7 @@ import (
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/media"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/ruleengine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
@@ -22,6 +23,7 @@ type Downloader struct {
 	Sessions                   *engine.Sessions
 	Roots                      []string
 	Assets                     *media.Generator
+	Categories                 ruleengine.CategoryConfig
 	Limit, Threads, MaxRetries int
 	Reserve                    uint64
 	CheckInterval              time.Duration

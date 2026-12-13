@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ask } from './confirm'
 import { onMounted, ref } from 'vue'
-import { api, post, refresh, run, signOut, transportSecure } from './api'
-import type { Settings } from './models'
+import { api, notify, post, refresh, run, signOut, transportSecure } from './api'
+import type { ReorgSummary, Settings } from './models'
 import Directory from './Directory.vue'
 import Layout from './Layout.vue'
 import Rules from './Rules.vue'
+import Categories from './Categories.vue'
 import Account from './Account.vue'
 import ProxyForm from './Proxy.vue'
 import FileIndex from './FileIndex.vue'
@@ -19,6 +20,7 @@ const confirmPassword=ref('')
 const busy=ref(false)
 onMounted(() => run(async () => {
   values.value=await api<Settings>('settings')
+  if (!values.value.categories) values.value.categories = { enabled: false, fallback_mode: 'uncategorized', uncategorized: '未分类', rules: [] }
   origins.value=(values.value.frame_ancestors || []).join('\n')
 }))
 async function save() {
@@ -30,6 +32,19 @@ async function save() {
     if (tab.value!==3) values.value=updated
     await refresh()
   },'设置已保存')
+  busy.value=false
+}
+async function reorg() {
+  if (!values.value || busy.value) return
+  if (!await ask('将先保存当前设置，再按最新命名与 #标签 分类规则移动已下载完成的视频和 .nfo（不会重复下载）。继续？')) return
+  busy.value=true
+  await run(async () => {
+    const updated = await api<Settings>('settings', 'PUT', { ...values.value, frame_ancestors: undefined })
+    values.value = updated
+    const res = await post<ReorgSummary>('archive/reorg', { dry_run: false })
+    await refresh()
+    notify(`整理完成：移动 ${res.renamed} 项，刷新 NFO ${res.refreshed} 项，跳过 ${res.skipped} 项`)
+  })
   busy.value=false
 }
 async function logout(all:boolean) {
@@ -65,6 +80,7 @@ async function logout(all:boolean) {
       <Rules v-model="values.rule"/>
       <button class="primary" :disabled="busy">保存下载与归档设置</button>
     </section>
+    <Categories v-model="values.categories" :busy="busy" @reorg="reorg"/>
   </form>
   <div v-if="tab===1" class="settings-grid">
     <section class="panel stack"><h2>网络代理</h2><ProxyForm/></section>

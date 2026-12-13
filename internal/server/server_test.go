@@ -170,7 +170,11 @@ func TestConfigurationAndSecurityHeaders(t *testing.T) {
 	f.request("PUT", "settings", `{"frame_ancestors":["https://nas.local; *"]}`, 400)
 	f.request("PUT", "settings", `{"ffmpeg_path":"relative"}`, 400)
 	f.request("PUT", "settings", `{"rule":{"exclude_regex":"["}}`, 400)
-	f.request("PUT", "settings", `{"limit":5,"frame_ancestors":["https://nas.local:8000"]}`, 200)
+	f.request("PUT", "settings", `{"categories":{"enabled":true,"rules":[{"name":"../bad","tags":["a"]}]}}`, 400)
+	f.request("PUT", "settings", `{"limit":5,"frame_ancestors":["https://nas.local:8000"],"categories":{"enabled":true,"fallback_mode":"uncategorized","uncategorized":"其他","rules":[{"name":"风光","tags":["#风景"]}]}}`, 200)
+	if b := f.request("POST", "archive/reorg", `{"dry_run":true}`, 200); !strings.Contains(b, `"renamed":0`) {
+		t.Fatal("整理接口返回异常", b)
+	}
 	f.request("PUT", "telegram/proxy", `{"proxy_url":"socks5://demo:hidden@127.0.0.1:1080"}`, 200)
 	f.request("PUT", "telegram/proxy", `{"proxy_url":"file:///tmp"}`, 400)
 	if b := f.request("GET", "telegram/status", "", 200); strings.Contains(b, "hidden") || strings.Contains(b, "demo") || !strings.Contains(b, "127.0.0.1:1080") {

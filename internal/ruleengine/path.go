@@ -14,10 +14,10 @@ import (
 )
 
 type PathOptions struct {
-	TargetDir, Channel, Mode, Template string
-	Date                               time.Time
-	EpisodeNum                         int
-	Message                            RuleResult
+	TargetDir, Channel, Category, Mode, Template string
+	Date                                         time.Time
+	EpisodeNum                                   int
+	Message                                      RuleResult
 }
 
 func isEmojiOrNoise(r rune) bool {
@@ -220,6 +220,14 @@ func RenderTargetPath(o PathOptions) (string, error) {
 		part = fmt.Sprintf("P%02d", m.PartIndex)
 	}
 	dir := filepath.Join(o.TargetDir, channel)
+	category := ""
+	if strings.TrimSpace(o.Category) != "" {
+		category, err = safeFolderName(o.Category)
+		if err != nil {
+			return "", errors.New("分类目录名无效")
+		}
+		dir = filepath.Join(dir, category)
+	}
 	custom := strings.TrimSpace(o.Template) != ""
 	pattern := o.Template
 	suffix := ""
@@ -255,6 +263,7 @@ func RenderTargetPath(o PathOptions) (string, error) {
 	}
 	values := map[string]string{
 		"{channel}":  channel,
+		"{category}": category,
 		"{year}":     year,
 		"{month}":    date.Format("01"),
 		"{date}":     date.Format("2006-01-02"),
@@ -288,11 +297,11 @@ func RenderTargetPath(o PathOptions) (string, error) {
 		title = truncate(titleSource, remaining/count)
 	}
 	rendered := render(title)
-	if custom && values["{tag}"] == "" {
+	if custom && (values["{tag}"] == "" || values["{category}"] == "") {
 		rendered = emptyBrackets.ReplaceAllString(rendered, "")
 	}
 	stem := sanitize(rendered)
-	if custom && values["{tag}"] == "" {
+	if custom && (values["{tag}"] == "" || values["{category}"] == "") {
 		stem = trimDecorations(stem)
 	}
 	if stem == "" || !filepath.IsLocal(stem) || len(stem) > budget {

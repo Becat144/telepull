@@ -63,6 +63,7 @@ func (s *Server) watchAuth() {
 func (s *Server) newDownloader() *downloader.Downloader {
 	d := downloader.New(s.db, s.sessions, s.cfg.PkgVar, s.cfg.AllowedRoots)
 	d.Assets = media.New(s.db, s.settings.FFmpegPath)
+	d.Categories = s.settings.Categories
 	d.Limit, d.Threads, d.Reserve = s.settings.Limit, s.settings.Threads, s.settings.MinFreeMB<<20
 	d.OnError = func(e error) { s.audit("download", e) }
 	return d

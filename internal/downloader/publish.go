@@ -39,7 +39,7 @@ func (d *Downloader) verify(ctx context.Context, a store.Task, path string) erro
 	return d.finish(ctx, a, path)
 }
 
-func render(a store.Task, s store.Source) (string, error) {
+func (d *Downloader) render(a store.Task, s store.Source) (string, error) {
 	v := ruleengine.RuleResult{
 		RawMessage: ruleengine.RawMessage{MsgID: a.MsgID,
 			Caption:  a.Caption,
@@ -48,7 +48,7 @@ func render(a store.Task, s store.Source) (string, error) {
 		PartIndex: int(a.PartIndex),
 		PartTotal: int(a.PartTotal),
 	}
-	return ruleengine.RenderTargetPath(ruleengine.PathOptions{TargetDir: s.TargetDir, Mode: s.MediaMode, Channel: s.Title, Template: s.NamingTemplate, Message: v, EpisodeNum: int(a.EpisodeNum)})
+	return ruleengine.RenderTargetPath(ruleengine.PathOptions{TargetDir: s.TargetDir, Mode: s.MediaMode, Channel: s.Title, Category: d.Categories.Classify(v.RawMessage), Template: s.NamingTemplate, Message: v, EpisodeNum: int(a.EpisodeNum)})
 }
 
 func stageName(a store.Task) string {
@@ -65,7 +65,7 @@ func (d *Downloader) intent(ctx context.Context, a *store.Task, s store.Source) 
 			}
 			a.EpisodeNum = n
 		}
-		p, e := render(*a, s)
+		p, e := d.render(*a, s)
 		if e != nil {
 			return e
 		}
@@ -132,7 +132,7 @@ func (d *Downloader) publish(ctx context.Context, a store.Task, path string) err
 	if e = guardDir(dir, s.TargetDir); e != nil {
 		return e
 	}
-	base, e := render(a, s)
+	base, e := d.render(a, s)
 	if e != nil {
 		return e
 	}

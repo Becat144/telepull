@@ -26,7 +26,7 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
-var Version = "1.0.2"
+var Version = "1.0.3"
 
 type mountedPrefixKey struct{}
 
@@ -57,6 +57,7 @@ type Server struct {
 	recheck chan *engine.Sessions
 	// 每次切换账号先停用旧工作组，再创建绑定到新命名空间的调度器。
 	mu                                   sync.RWMutex
+	reorgMu                              sync.Mutex
 	settings                             Settings
 	sessions                             *engine.Sessions
 	poller                               *poller.Poller
@@ -145,6 +146,7 @@ func (s *Server) routes() http.Handler {
 	private.HandleFunc("GET /api/dashboard", s.dashboard)
 	private.HandleFunc("GET /api/settings", s.getSettings)
 	private.HandleFunc("PUT /api/settings", s.putSettings)
+	private.HandleFunc("POST /api/archive/reorg", s.reorgArchive)
 	private.HandleFunc("GET /api/logs", s.logs)
 	private.HandleFunc("GET /api/logs/export", s.logs)
 	s.registerTelegram(private)

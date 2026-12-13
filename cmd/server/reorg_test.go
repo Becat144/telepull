@@ -104,4 +104,25 @@ func TestReorgCompletedMovie(t *testing.T) {
 	if err != nil || updated.FinalPath != wantVideo {
 		t.Fatalf("任务路径未更新: %+v %v", updated, err)
 	}
+
+	// 开启标签分类规则后再次整理，应自动迁入分类子目录并清理原目录。
+	if err := db.Write(ctx, func(tx *store.Tx) error {
+		return tx.SaveSetting(store.Setting{
+			Key:   "web_settings",
+			Value: `{"categories":{"enabled":true,"fallback_mode":"uncategorized","uncategorized":"其他","rules":[{"name":"风光摄影","tags":["摄影"]}]}}`,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	if err := runReorg(ctx, nil, db, &buf); err != nil {
+		t.Fatal(err)
+	}
+	catVideo := filepath.Join(target, "测试频道", "风光摄影", "[摄影] 秋日日落风景_101", "[摄影] 秋日日落风景_101.mp4")
+	if _, err := os.Stat(catVideo); err != nil {
+		t.Fatalf("分类目录整理失败 %s: %v\n%s", catVideo, err, buf.String())
+	}
+	if _, err := os.Stat(wantDir); !os.IsNotExist(err) {
+		t.Fatalf("迁移后旧目录未清理 %s", wantDir)
+	}
 }

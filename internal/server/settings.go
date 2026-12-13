@@ -15,20 +15,22 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/childproc"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine/tdl"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/media"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/ruleengine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
 type Settings struct {
-	Limit          int             `json:"limit"`
-	Threads        int             `json:"threads"`
-	DefaultTarget  string          `json:"default_target"`
-	MediaMode      string          `json:"media_mode"`
-	NamingTemplate string          `json:"naming_template"`
-	Rule           ruleengine.Rule `json:"rule"`
-	MinFreeMB      uint64          `json:"min_free_mb"`
-	FFmpegPath     string          `json:"ffmpeg_path"`
-	FrameAncestors []string        `json:"frame_ancestors"`
+	Limit          int                       `json:"limit"`
+	Threads        int                       `json:"threads"`
+	DefaultTarget  string                    `json:"default_target"`
+	MediaMode      string                    `json:"media_mode"`
+	NamingTemplate string                    `json:"naming_template"`
+	Rule           ruleengine.Rule           `json:"rule"`
+	Categories     ruleengine.CategoryConfig `json:"categories"`
+	MinFreeMB      uint64                    `json:"min_free_mb"`
+	FFmpegPath     string                    `json:"ffmpeg_path"`
+	FrameAncestors []string                  `json:"frame_ancestors"`
 }
 
 func SaveProxy(ctx context.Context, db *store.Store, key []byte, raw string) error {
@@ -59,7 +61,7 @@ func (s *Server) frameHandler(v Settings) (http.Handler, error) {
 }
 
 func (s *Server) loadSettings() error {
-	s.settings = Settings{Limit: 2, Threads: 4, Rule: ruleengine.DefaultRule(), DefaultTarget: s.cfg.DefaultTarget, MediaMode: "tvshow", MinFreeMB: 2048, FrameAncestors: []string{}}
+	s.settings = Settings{Limit: 2, Threads: 4, Rule: ruleengine.DefaultRule(), Categories: ruleengine.DefaultCategoryConfig(), DefaultTarget: s.cfg.DefaultTarget, MediaMode: "tvshow", MinFreeMB: 2048, FrameAncestors: []string{}}
 	for _, key := range []string{"web_settings", "dual_session_enabled", "proxy_url"} {
 		row, e := s.db.Setting(key)
 		if errors.Is(e, sql.ErrNoRows) {
@@ -73,6 +75,7 @@ func (s *Server) loadSettings() error {
 			if e = json.Unmarshal([]byte(row.Value), &s.settings); e != nil {
 				return e
 			}
+			s.settings.Categories = s.settings.Categories.Normalize()
 		case "dual_session_enabled":
 			s.dual = row.Value == "true"
 		case "proxy_url":
@@ -150,6 +153,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e)
 		return
 	}
+	v.Categories = v.Categories.Normalize()
+	if e := v.Categories.Validate(); e != nil {
+		fail(w, 400, e)
+		return
+	}
 	if v.DefaultTarget != "" {
 		p, e := config.ValidateAllowedPath(v.DefaultTarget, s.cfg.AllowedRoots)
 		if e == nil {
@@ -191,4 +199,30 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.dl = s.newDownloader()
 	}
 	respond(w, v, nil)
+}
+
+func (s *Server) reorgArchive(w http.ResponseWriter, r *http.Request) {
+	if !s.reorgMu.TryLock() {
+		fail(w, 409, errors.New("已有归档整理任务正在进行，请稍候"))
+		return
+	}
+	defer s.reorgMu.Unlock()
+	var req struct {
+		DryRun bool `json:"dry_run"`
+	}
+	if r.ContentLength != 0 {
+		if e := decode(r, &req); e != nil {
+			fail(w, 400, e)
+			return
+		}
+	}
+	s.mu.RLock()
+	cats := s.settings.Categories
+	s.mu.RUnlock()
+	res, err := media.Reorg(r.Context(), s.db, cats, req.DryRun, nil)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	respond(w, res, nil)
 }
