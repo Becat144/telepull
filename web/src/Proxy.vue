@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Activity, ArrowRight, Gauge, RefreshCw } from 'lucide-vue-next'
+import { Activity, ArrowRight, Gauge, Globe, RefreshCw } from 'lucide-vue-next'
 import { api, bytes, dashboard, post, refresh, run } from './api'
 import type { ConnectionTest, SpeedTest } from './models'
 
@@ -163,9 +163,9 @@ async function reloadStatus() {
 </script>
 <template>
   <div class="stack">
-    <div v-if="!wizard" class="row split">
+    <div v-if="!wizard" class="page-head">
       <div>
-        <small>飞牛应用 · 出站网络</small>
+        <span class="eyebrow">飞牛应用 · 出站网络</span>
         <h2>网络与代理</h2>
       </div>
       <button type="button" :disabled="busy" @click="reloadStatus"><RefreshCw />刷新状态</button>
@@ -174,7 +174,7 @@ async function reloadStatus() {
 
     <div :class="wizard ? 'stack' : 'settings-grid'">
       <form :class="wizard ? 'stack' : 'panel stack'" @submit.prevent="save">
-        <h2 v-if="!wizard">出站连接</h2>
+        <h2 v-if="!wizard" class="heading-with-icon"><Globe />出站连接</h2>
         <label>连接方式
           <select v-model="mode" @change="markDirty">
             <option value="direct">直连（不使用代理）</option>
@@ -230,31 +230,31 @@ async function reloadStatus() {
       </form>
 
       <section :class="wizard ? 'inset stack' : 'panel stack'">
-        <h2>连通性诊断与测速</h2>
+        <h2 class="heading-with-icon"><Gauge />连通性诊断与测速</h2>
         <small>以{{ dirty ? '当前表单' : '当前已保存' }}设置探测 Telegram 官方端点延迟并测试代理下行带宽。</small>
         <div class="diag-block">
-          <small>状态</small>
+          <small>诊断状态</small>
           <strong v-if="testing">正在测试连通性…</strong>
           <strong v-else-if="speeding">正在测速（最多 5 秒）…</strong>
           <strong v-else-if="!test && !speedResult">尚未测试</strong>
           <strong v-else-if="test?.dc_ok && !test.error" class="diag-ok">连接正常 · 延迟 {{ test.rtt_ms }} ms</strong>
           <strong v-else class="diag-err">连接异常</strong>
-          <small>当前已保存：{{ savedSummary }}</small>
+          <small class="mono">已保存：{{ savedSummary }}</small>
         </div>
-        <div v-if="speedResult && speedResult.speed_bps > 0" class="inset speed-grid">
-          <div>
+        <div v-if="speedResult && speedResult.speed_bps > 0" class="speed-grid">
+          <div class="speed-tile">
             <small>下行速率</small>
             <strong class="speed-num">{{ bytes(speedResult.speed_bps) }}/s</strong>
             <small>{{ mbps(speedResult.speed_bps) }} Mbps</small>
           </div>
-          <div>
+          <div class="speed-tile">
             <small>Telegram 延迟</small>
             <strong class="speed-num">{{ speedResult.rtt_ms }} ms</strong>
             <small>已测 {{ bytes(speedResult.bytes) }} · {{ (speedResult.duration_ms / 1000).toFixed(1) }} 秒</small>
           </div>
         </div>
         <div v-if="test" class="stack tight">
-          <div class="row">
+          <div class="row" style="gap:8px">
             <span class="pill" :class="test.direct || test.proxy_ok ? 'completed' : 'failed'">
               {{ test.direct ? '直连出口' : test.proxy_ok ? '代理握手正常' : '代理未连通' }}
             </span>
