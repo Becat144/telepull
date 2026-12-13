@@ -181,6 +181,9 @@ func TestConfigurationAndSecurityHeaders(t *testing.T) {
 		t.Fatal("代理脱敏失败", b)
 	}
 	f.request("PUT", "telegram/proxy", `{"proxy_url":"socks5://127.0.0.1:7890","keep_auth":true}`, 200)
+	if b := f.request("POST", "telegram/proxy/speed", `{}`, 200); !strings.Contains(b, `"speed_bps":`) || !strings.Contains(b, `"rtt_ms":`) {
+		t.Fatal("代理测速接口异常", b)
+	}
 	restored := Server{cfg: f.cfg, db: f.db, api: mock.New()}
 	if err := restored.loadSettings(); err != nil || restored.settings.Limit != 5 || !strings.Contains(restored.proxy, "demo:hidden@127.0.0.1:7890") {
 		t.Fatal("配置还原或凭据保留失败", err, restored.proxy)

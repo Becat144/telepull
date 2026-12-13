@@ -71,6 +71,8 @@ progress.low::-webkit-progress-value {background:var(--red)}
 .diag-block {display:grid;gap:4px}
 .diag-ok {color:var(--green)}
 .diag-err {color:var(--red)}
+.speed-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.speed-num {font-size:20px;line-height:1.3;color:var(--fg)}
 .row,.check,.toolbar,.actions,.pager,.record,.selection,.brand,.steps,.rate,.aside-foot {display:flex;align-items:center;gap:12px}
 .row,.toolbar,.actions {flex-wrap:wrap}
 .check {gap:7px;font-size:13px;cursor:pointer}

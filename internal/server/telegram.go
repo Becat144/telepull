@@ -21,6 +21,7 @@ func (s *Server) registerTelegram(m *http.ServeMux) {
 	})
 	m.HandleFunc("PUT /api/telegram/proxy", s.saveProxy)
 	m.HandleFunc("POST /api/telegram/proxy/test", s.testProxy)
+	m.HandleFunc("POST /api/telegram/proxy/speed", s.speedProxy)
 	for _, mode := range []string{"qr", "code", "desktop"} {
 		m.HandleFunc("POST /api/telegram/login/"+mode, func(w http.ResponseWriter, r *http.Request) { s.startLogin(w, r, mode) })
 	}
@@ -48,8 +49,9 @@ func (s *Server) telegramStatus() M {
 }
 
 type proxyRequest struct {
-	URL      *string `json:"proxy_url"`
-	KeepAuth bool    `json:"keep_auth"`
+	URL          *string `json:"proxy_url"`
+	KeepAuth     bool    `json:"keep_auth"`
+	CheckSession bool    `json:"check_session"`
 }
 
 func mergeProxyAuth(raw, existing string) string {
@@ -94,29 +96,49 @@ func (s *Server) saveProxy(w http.ResponseWriter, r *http.Request) {
 	respond(w, s.telegramStatus(), nil)
 }
 
-func (s *Server) testProxy(w http.ResponseWriter, r *http.Request) {
+func (s *Server) resolveProxyForTest(r *http.Request) (raw string, checkSession bool, online bool, err error) {
 	var req proxyRequest
 	if r.ContentLength != 0 {
 		if e := decode(r, &req); e != nil {
-			fail(w, 400, e)
-			return
+			return "", false, false, e
 		}
 	}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.flow != nil {
-		fail(w, 409, errBusy)
-		return
+	existing := s.proxy
+	raw = existing
+	online = s.sessions != nil
+	busy := s.flow != nil && req.CheckSession
+	s.mu.RUnlock()
+	if busy {
+		return "", false, online, errBusy
 	}
-	raw := s.proxy
 	if req.URL != nil {
 		raw = *req.URL
 		if req.KeepAuth {
-			raw = mergeProxyAuth(raw, s.proxy)
+			raw = mergeProxyAuth(raw, existing)
 		}
 	}
 	if e := tdl.ValidateProxy(raw); e != nil {
-		fail(w, 400, e)
+		return "", false, online, e
+	}
+	return raw, req.CheckSession, online, nil
+}
+
+func (s *Server) testProxy(w http.ResponseWriter, r *http.Request) {
+	raw, checkSession, online, err := s.resolveProxyForTest(r)
+	if err != nil {
+		if errors.Is(err, errBusy) {
+			fail(w, 409, err)
+		} else {
+			fail(w, 400, err)
+		}
+		return
+	}
+	// 默认走极速端到端探测（不阻塞下载/扫描锁、不启动 tdl 子进程），按需再校验 RPC 会话。
+	if !checkSession && s.api.Mode() == "tdl" {
+		res := tdl.QuickTest(r.Context(), raw)
+		res.RPCOK = online && res.DCOK && raw == s.currentProxy()
+		respond(w, res, nil)
 		return
 	}
 	var result engine.ProxyTestResult
@@ -125,9 +147,12 @@ func (s *Server) testProxy(w http.ResponseWriter, r *http.Request) {
 		result, e = api.TestProxy(ctx, raw, ns)
 		return e
 	}
+	s.mu.RLock()
+	sessions := s.sessions
+	s.mu.RUnlock()
 	var e error
-	if s.sessions != nil {
-		e = s.sessions.Control(r.Context(), engine.Interactive, test)
+	if sessions != nil {
+		e = sessions.Control(r.Context(), engine.Interactive, test)
 	} else {
 		e = s.offline.Do(r.Context(), engine.Interactive, func(ctx context.Context) error { return test(ctx, s.api, "control") })
 	}
@@ -136,6 +161,30 @@ func (s *Server) testProxy(w http.ResponseWriter, r *http.Request) {
 		data["error"] = redact.RedactString(e.Error())
 	}
 	respond(w, data, nil)
+}
+
+func (s *Server) currentProxy() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.proxy
+}
+
+func (s *Server) speedProxy(w http.ResponseWriter, r *http.Request) {
+	if !s.speedMu.TryLock() {
+		fail(w, 409, errors.New("已有代理测速正在进行，请稍候"))
+		return
+	}
+	defer s.speedMu.Unlock()
+	raw, _, _, err := s.resolveProxyForTest(r)
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
+	if s.api.Mode() != "tdl" {
+		respond(w, tdl.SpeedTestResult{Direct: raw == "", ProxyOK: raw != "", DCOK: true, RTTMS: 42, Bytes: 5 << 20, DurationMS: 1000, SpeedBPS: 5 << 20, Endpoint: "mock"}, nil)
+		return
+	}
+	respond(w, tdl.SpeedTest(r.Context(), raw), nil)
 }
 
 func (s *Server) changeSession(w http.ResponseWriter, r *http.Request) {

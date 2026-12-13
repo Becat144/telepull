@@ -26,7 +26,7 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
-var Version = "1.0.4"
+var Version = "1.0.5"
 
 type mountedPrefixKey struct{}
 
@@ -57,7 +57,7 @@ type Server struct {
 	recheck chan *engine.Sessions
 	// 每次切换账号先停用旧工作组，再创建绑定到新命名空间的调度器。
 	mu                                   sync.RWMutex
-	reorgMu                              sync.Mutex
+	reorgMu, speedMu                     sync.Mutex
 	settings                             Settings
 	sessions                             *engine.Sessions
 	poller                               *poller.Poller

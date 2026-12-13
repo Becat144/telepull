@@ -2,7 +2,7 @@ param(
     [ValidateSet('x86', 'arm', 'all')]
     [string]$Arch = 'all',
     [Alias('-version')]
-    [string]$Version = '1.0.4',
+    [string]$Version = '1.0.5',
     [Alias('tdl-cache-dir', '-tdl-cache-dir')]
     [string]$TdlCacheDir
 )

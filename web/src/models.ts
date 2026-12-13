@@ -5,6 +5,10 @@ export interface Telegram {
   bound_telegram_user_id: number; proxy_url: string; proxy_has_auth?: boolean; error: string
 }
 export interface ConnectionTest { error?:string; direct: boolean; proxy_ok: boolean; dc_ok: boolean; rpc_ok: boolean; rtt_ms: number }
+export interface SpeedTest {
+  error?: string; direct: boolean; proxy_ok: boolean; dc_ok: boolean
+  rtt_ms: number; bytes: number; duration_ms: number; speed_bps: number; endpoint?: string
+}
 export interface Rule {
   allow_animated: boolean; min_size_mb: number; max_size_mb: number; min_height: number
   min_duration_sec: number; max_duration_sec: number; exclude_regex: string

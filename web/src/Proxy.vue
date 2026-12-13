@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Activity, ArrowRight, RefreshCw } from 'lucide-vue-next'
-import { api, dashboard, post, refresh, run } from './api'
-import type { ConnectionTest } from './models'
+import { Activity, ArrowRight, Gauge, RefreshCw } from 'lucide-vue-next'
+import { api, bytes, dashboard, post, refresh, run } from './api'
+import type { ConnectionTest, SpeedTest } from './models'
 
 const props = defineProps<{ wizard?: boolean }>()
 const emit = defineEmits<{ next: [] }>()
@@ -17,9 +17,15 @@ const keepAuth = ref(false)
 const trusted = ref(true)
 const savedNotice = ref('')
 const test = ref<ConnectionTest>()
+const speedResult = ref<SpeedTest>()
 const testing = ref(false)
+const speeding = ref(false)
 const busy = ref(false)
 const dirty = ref(false)
+
+function mbps(bps = 0) {
+  return ((bps * 8) / 1_000_000).toFixed(1)
+}
 
 const hasSavedAuth = computed(() => Boolean(dashboard.value?.telegram.proxy_has_auth))
 const savedSummary = computed(() => {
@@ -72,6 +78,7 @@ function markDirty() {
   dirty.value = true
   savedNotice.value = ''
   test.value = undefined
+  speedResult.value = undefined
 }
 
 function buildPayload(): { proxy_url: string; keep_auth?: boolean } {
@@ -112,7 +119,7 @@ async function save() {
 }
 
 async function diagnose() {
-  if (busy.value || testing.value) return
+  if (busy.value || testing.value || speeding.value) return
   testing.value = true
   await run(async () => {
     const body = dirty.value ? buildPayload() : {}
@@ -120,6 +127,26 @@ async function diagnose() {
     test.value = await post<ConnectionTest>('telegram/proxy/test', body)
   })
   testing.value = false
+}
+
+async function runSpeed() {
+  if (busy.value || testing.value || speeding.value) return
+  speeding.value = true
+  await run(async () => {
+    const body = dirty.value ? buildPayload() : {}
+    speedResult.value = undefined
+    const res = await post<SpeedTest>('telegram/proxy/speed', body)
+    speedResult.value = res
+    test.value = {
+      direct: res.direct,
+      proxy_ok: res.proxy_ok,
+      dc_ok: res.dc_ok,
+      rpc_ok: Boolean(dashboard.value?.telegram.online && res.dc_ok && !dirty.value),
+      rtt_ms: res.rtt_ms,
+      error: res.error,
+    }
+  })
+  speeding.value = false
 }
 
 async function reloadStatus() {
@@ -191,8 +218,11 @@ async function reloadStatus() {
         <small v-else>当前将直接连接 Telegram 官方数据中心，不使用上游代理。</small>
 
         <div class="row split">
-          <button v-if="wizard" type="button" :disabled="busy || testing" @click="diagnose"><Activity />{{ testing ? '测试中…' : '测试连通性' }}</button>
-          <button class="primary" :disabled="busy || testing">
+          <div v-if="wizard" class="row">
+            <button type="button" :disabled="busy || testing || speeding" @click="diagnose"><Activity />{{ testing ? '测试中…' : '测试连通性' }}</button>
+            <button type="button" :disabled="busy || testing || speeding" @click="runSpeed"><Gauge />{{ speeding ? '测速中…' : '代理测速' }}</button>
+          </div>
+          <button class="primary" :disabled="busy || testing || speeding">
             {{ busy ? '正在保存…' : wizard ? '保存并下一步' : '保存网络设置' }}
             <ArrowRight v-if="wizard" />
           </button>
@@ -200,15 +230,28 @@ async function reloadStatus() {
       </form>
 
       <section :class="wizard ? 'inset stack' : 'panel stack'">
-        <h2>连通性诊断</h2>
-        <small>以{{ dirty ? '当前表单' : '当前已保存' }}设置连接 Telegram 官方数据中心。</small>
+        <h2>连通性诊断与测速</h2>
+        <small>以{{ dirty ? '当前表单' : '当前已保存' }}设置探测 Telegram 官方端点延迟并测试代理下行带宽。</small>
         <div class="diag-block">
           <small>状态</small>
           <strong v-if="testing">正在测试连通性…</strong>
-          <strong v-else-if="!test">尚未测试</strong>
-          <strong v-else-if="test.dc_ok && !test.error" class="diag-ok">连接正常（{{ test.rtt_ms }} ms）</strong>
+          <strong v-else-if="speeding">正在测速（最多 5 秒）…</strong>
+          <strong v-else-if="!test && !speedResult">尚未测试</strong>
+          <strong v-else-if="test?.dc_ok && !test.error" class="diag-ok">连接正常 · 延迟 {{ test.rtt_ms }} ms</strong>
           <strong v-else class="diag-err">连接异常</strong>
           <small>当前已保存：{{ savedSummary }}</small>
+        </div>
+        <div v-if="speedResult && speedResult.speed_bps > 0" class="inset speed-grid">
+          <div>
+            <small>下行速率</small>
+            <strong class="speed-num">{{ bytes(speedResult.speed_bps) }}/s</strong>
+            <small>{{ mbps(speedResult.speed_bps) }} Mbps</small>
+          </div>
+          <div>
+            <small>Telegram 延迟</small>
+            <strong class="speed-num">{{ speedResult.rtt_ms }} ms</strong>
+            <small>已测 {{ bytes(speedResult.bytes) }} · {{ (speedResult.duration_ms / 1000).toFixed(1) }} 秒</small>
+          </div>
         </div>
         <div v-if="test" class="stack tight">
           <div class="row">
@@ -216,16 +259,17 @@ async function reloadStatus() {
               {{ test.direct ? '直连出口' : test.proxy_ok ? '代理握手正常' : '代理未连通' }}
             </span>
             <span class="pill" :class="test.dc_ok ? 'completed' : 'failed'">
-              数据中心 {{ test.dc_ok ? test.rtt_ms + ' ms' : '未连通' }}
+              Telegram {{ test.dc_ok ? test.rtt_ms + ' ms' : '未连通' }}
             </span>
             <span class="pill" :class="test.rpc_ok ? 'completed' : ''">
-              会话 {{ test.rpc_ok ? '在线' : dashboard?.telegram.online ? '未连通' : '登录后检测' }}
+              会话 {{ test.rpc_ok ? '在线' : dashboard?.telegram.online ? '待验证' : '登录后检测' }}
             </span>
           </div>
           <p v-if="test.error" class="danger">{{ test.error }}</p>
         </div>
         <div v-if="!wizard" class="row">
-          <button type="button" :disabled="busy || testing" @click="diagnose"><Activity />{{ testing ? '测试中…' : '测试连通性' }}</button>
+          <button type="button" :disabled="busy || testing || speeding" @click="diagnose"><Activity />{{ testing ? '测试中…' : '测试连通性' }}</button>
+          <button type="button" :disabled="busy || testing || speeding" @click="runSpeed"><Gauge />{{ speeding ? '测速中…' : '代理测速' }}</button>
         </div>
       </section>
     </div>
