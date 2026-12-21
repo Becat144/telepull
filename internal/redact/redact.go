@@ -16,6 +16,7 @@ const fields = `(?:password(?:[_.-]?hash)?|passwd|passphrase|passcode|pwd|2fa|tw
 var (
 	privateKey  = regexp.MustCompile(`(?i)(?:` + fields + `|(?:^|[_.-])(?:key|code))$`)
 	credentials = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
+	botURLToken = regexp.MustCompile(`(?i)(/bot)[0-9]{5,16}:[A-Za-z0-9_-]{16,}`)
 	jwtToken    = regexp.MustCompile(`\beyJ[\w-]+\.[\w-]+\.[\w-]*`)
 	phone       = regexp.MustCompile(`(?:\+\d|\b1[3-9])(?:[ ().-]*\d){8,14}\b`)
 	header      = regexp.MustCompile(`(?im)\b((?:set-)?cookie|authorization)\s*[:=][^\r\n]*`)
@@ -36,6 +37,7 @@ func RedactString(s string) string {
 		}
 	}
 	s = credentials.ReplaceAllString(s, "${1}"+mask+"@")
+	s = botURLToken.ReplaceAllString(s, "${1}"+mask)
 	s = header.ReplaceAllString(s, "${1}: "+mask)
 	s = named.ReplaceAllString(s, "${1}"+mask)
 	s = jwtToken.ReplaceAllString(s, mask)

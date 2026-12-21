@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/media"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/ruleengine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
@@ -48,7 +49,19 @@ func (d *Downloader) render(a store.Task, s store.Source) (string, error) {
 		PartIndex: int(a.PartIndex),
 		PartTotal: int(a.PartTotal),
 	}
-	return ruleengine.RenderTargetPath(ruleengine.PathOptions{TargetDir: s.TargetDir, Mode: s.MediaMode, Channel: s.Title, Category: d.Categories.Classify(v.RawMessage), Template: s.NamingTemplate, Message: v, EpisodeNum: int(a.EpisodeNum)})
+	category := a.ResolvedCategory
+	if category == "" && a.MatchedRuleName == "" && s.RoutingRulesJSON == "" {
+		category = d.Categories.Classify(v.RawMessage)
+	}
+	return ruleengine.RenderTargetPath(ruleengine.PathOptions{
+		TargetDir:  a.EffectiveTargetDir(s),
+		Mode:       a.EffectiveMediaMode(s),
+		Channel:    s.Title,
+		Category:   category,
+		Template:   a.EffectiveTemplate(s),
+		Message:    v,
+		EpisodeNum: int(a.EpisodeNum),
+	})
 }
 
 func stageName(a store.Task) string {
@@ -57,7 +70,7 @@ func stageName(a store.Task) string {
 
 func (d *Downloader) intent(ctx context.Context, a *store.Task, s store.Source) error {
 	return d.DB.Write(ctx, func(tx *store.Tx) error {
-		if s.MediaMode == "tvshow" && a.EpisodeNum == 0 {
+		if a.EffectiveMediaMode(s) == "tvshow" && a.EpisodeNum == 0 {
 			a.SeasonYear = int64(time.Unix(a.MsgDate, 0).UTC().Year())
 			n, e := tx.AssignEpisode(a.Fence(), a.SeasonYear)
 			if e != nil {
@@ -114,7 +127,8 @@ func (d *Downloader) publish(ctx context.Context, a store.Task, path string) err
 	if e != nil {
 		return e
 	}
-	if _, e = d.target(ctx, s); e != nil {
+	targetRoot := a.EffectiveTargetDir(s)
+	if _, e = d.taskTarget(ctx, a, s); e != nil {
 		return errors.Join(errUnavailable, e)
 	}
 	if a.PublishState == "verified" {
@@ -123,13 +137,13 @@ func (d *Downloader) publish(ctx context.Context, a store.Task, path string) err
 		}
 	}
 	dir := filepath.Dir(a.IntendedFinalPath)
-	if e = guardDir(dir, s.TargetDir); e != nil {
+	if e = guardDir(dir, targetRoot); e != nil {
 		return e
 	}
 	if e = os.MkdirAll(dir, 0750); e != nil {
 		return e
 	}
-	if e = guardDir(dir, s.TargetDir); e != nil {
+	if e = guardDir(dir, targetRoot); e != nil {
 		return e
 	}
 	base, e := d.render(a, s)
@@ -141,6 +155,10 @@ func (d *Downloader) publish(ctx context.Context, a store.Task, path string) err
 	}
 	if e = d.sync(path, false); e != nil {
 		return e
+	}
+	var orig store.Task
+	if a.RedownloadStrategy == "overwrite" && a.ReplacesTaskID != nil {
+		orig, _ = d.DB.Task(*a.ReplacesTaskID)
 	}
 	for n := 1; ; n++ {
 		if n > 100 {
@@ -167,6 +185,23 @@ func (d *Downloader) publish(ctx context.Context, a store.Task, path string) err
 					return e
 				}
 				break
+			}
+			if a.RedownloadStrategy == "overwrite" && orig.ID > 0 && filepath.Clean(orig.FinalPath) == filepath.Clean(a.IntendedFinalPath) {
+				if path != a.StagingPath {
+					if e = d.copyStage(a, path); e != nil {
+						return e
+					}
+					path = a.StagingPath
+				}
+				if fi, stErr := os.Lstat(a.IntendedFinalPath); stErr == nil && fi.Mode().IsRegular() {
+					if e = os.Rename(path, a.IntendedFinalPath); e != nil {
+						return e
+					}
+					if e = d.sync(a.IntendedFinalPath, false); e != nil {
+						return e
+					}
+					break
+				}
 			}
 			if e = d.conflict(ctx, &a, base, n); e != nil {
 				return e
@@ -241,5 +276,82 @@ func (d *Downloader) complete(ctx context.Context, a store.Task) error {
 	if e = d.DB.Write(ctx, func(tx *store.Tx) error { return tx.Complete(a.Fence()) }); e != nil {
 		return e
 	}
+	if a.RedownloadStrategy == "overwrite" && a.ReplacesTaskID != nil {
+		if orig, err := d.DB.Task(*a.ReplacesTaskID); err == nil && orig.FinalPath != "" && filepath.Clean(orig.FinalPath) != filepath.Clean(a.FinalPath) {
+			_ = media.RemoveTaskFiles(orig, s, d.Roots)
+		}
+	}
+	d.publishSecondaryHardlinks(a, s)
+	if d.OnTaskCompleted != nil {
+		if latest, err := d.DB.Task(a.ID); err == nil {
+			d.OnTaskCompleted(latest, s)
+		}
+	}
 	return d.cleanup(a)
+}
+
+func (d *Downloader) publishSecondaryHardlinks(a store.Task, s store.Source) {
+	srcCfg, err := ruleengine.ParseSourceRouting(s.RoutingRulesJSON)
+	if err != nil {
+		return
+	}
+	eff := ruleengine.EffectiveRouting(srcCfg, d.GlobalRouting)
+	if eff.MultiMatchPolicy != "hardlink_all" {
+		return
+	}
+	raw := ruleengine.RawMessage{
+		MsgID:       a.MsgID,
+		Caption:     a.Caption,
+		FileName:    a.FileName,
+		Date:        a.MsgDate,
+		Size:        a.FileSize,
+		DurationSec: a.DurationSec,
+		Width:       int(a.Width),
+		Height:      int(a.Height),
+	}
+	dec := ruleengine.EvaluateRouting(raw, nil, eff)
+	for _, route := range dec.SecondaryRoutes {
+		targetDir := s.TargetDir
+		if route.TargetDir != "" {
+			targetDir = route.TargetDir
+		}
+		if _, err := config.ValidateAllowedPath(targetDir, d.Roots); err != nil {
+			continue
+		}
+		mode := a.EffectiveMediaMode(s)
+		if route.MediaMode != "" && (route.MediaMode != "tvshow" || a.EpisodeNum > 0) {
+			mode = route.MediaMode
+		}
+		tpl := a.EffectiveTemplate(s)
+		if route.NamingTemplate != "" {
+			tpl = route.NamingTemplate
+		}
+		secPath, err := ruleengine.RenderTargetPath(ruleengine.PathOptions{
+			TargetDir:  targetDir,
+			Mode:       mode,
+			Channel:    s.Title,
+			Category:   route.CategorySubdir,
+			Template:   tpl,
+			EpisodeNum: int(a.EpisodeNum),
+			Message: ruleengine.RuleResult{
+				RawMessage: raw,
+				PartIndex:  int(a.PartIndex),
+				PartTotal:  int(a.PartTotal),
+			},
+		})
+		if err != nil || filepath.Clean(secPath) == filepath.Clean(a.FinalPath) {
+			continue
+		}
+		secDir := filepath.Dir(secPath)
+		if guardDir(secDir, targetDir) != nil || os.MkdirAll(secDir, 0750) != nil || guardDir(secDir, targetDir) != nil {
+			continue
+		}
+		if err := os.Link(a.FinalPath, secPath); err == nil {
+			clone := a
+			clone.FinalPath = secPath
+			clone.ResolvedMediaMode = mode
+			clone.ResolvedCategory = route.CategorySubdir
+			_ = media.WriteNFO(clone, s)
+		}
+	}
 }

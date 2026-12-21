@@ -3,6 +3,7 @@ package media
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,6 +57,7 @@ type nfo struct {
 	Aired     string   `xml:"aired,omitempty"`
 	Studio    string   `xml:"studio"`
 	Runtime   int      `xml:"runtime"`
+	Genres    []string `xml:"genre,omitempty"`
 	Tags      []string `xml:"tag"`
 	ID        uniqueID `xml:"uniqueid"`
 	Season    int64    `xml:"season,omitempty"`
@@ -149,25 +152,63 @@ func copyPosterExclusive(src, dst string) error {
 	return err
 }
 
+func taskGenresAndTags(a store.Task, raw ruleengine.RawMessage) (genres, tags []string) {
+	if a.NFOGenresJSON != "" {
+		_ = json.Unmarshal([]byte(a.NFOGenresJSON), &genres)
+	}
+	if len(genres) == 0 && a.ResolvedCategory != "" {
+		genres = []string{a.ResolvedCategory}
+	}
+	seen := make(map[string]bool)
+	addTag := func(t string) {
+		t = strings.TrimSpace(t)
+		if t == "" {
+			return
+		}
+		k := strings.ToLower(t)
+		if !seen[k] {
+			seen[k] = true
+			tags = append(tags, t)
+		}
+	}
+	for _, t := range raw.Hashtags() {
+		addTag(t)
+	}
+	for _, blob := range []string{a.MatchedTagsJSON, a.ExtraTagsJSON} {
+		if blob == "" {
+			continue
+		}
+		var list []string
+		if json.Unmarshal([]byte(blob), &list) == nil {
+			for _, t := range list {
+				addTag(t)
+			}
+		}
+	}
+	return genres, tags
+}
+
 // WriteNFO 仅原子写入或刷新视频及剧集根目录的 NFO 元数据，保留已有封面图片。
 func WriteNFO(a store.Task, s store.Source) error {
 	path := a.FinalPath
 	stem := strings.TrimSuffix(path, filepath.Ext(path))
 	dir := filepath.Dir(path)
+	mode := a.EffectiveMediaMode(s)
 	raw := ruleengine.RawMessage{MsgID: a.MsgID, Caption: a.Caption, FileName: a.FileName}
 	date := time.Unix(a.MsgDate, 0).UTC()
-	v := nfo{XMLName: xml.Name{Local: "movie"}, Title: raw.DisplayTitle(), Plot: a.Caption, Outline: raw.Title(), Year: date.Year(), Premiered: date.Format(time.DateOnly), Studio: s.Title, Runtime: int(math.Ceil(a.DurationSec / 60)), Tags: raw.Hashtags(), ID: uniqueID{"telegram", true, fmt.Sprintf("%s:%d", a.PeerKey, a.MsgID)}}
+	genres, tags := taskGenresAndTags(a, raw)
+	v := nfo{XMLName: xml.Name{Local: "movie"}, Title: raw.DisplayTitle(), Plot: a.Caption, Outline: raw.Title(), Year: date.Year(), Premiered: date.Format(time.DateOnly), Studio: s.Title, Runtime: int(math.Ceil(a.DurationSec / 60)), Genres: genres, Tags: tags, ID: uniqueID{"telegram", true, fmt.Sprintf("%s:%d", a.PeerKey, a.MsgID)}}
 	if a.PartTotal > 1 {
 		v.Title += fmt.Sprintf(" (P%02d/%02d)", a.PartIndex, a.PartTotal)
 	}
 	var meta error
-	switch s.MediaMode {
+	switch mode {
 	case "tvshow":
 		if a.SeasonYear <= 0 || a.EpisodeNum <= 0 {
 			return errors.New("剧集缺少分集号")
 		}
 		root := filepath.Dir(dir)
-		show := nfo{XMLName: xml.Name{Local: "tvshow"}, Title: s.Title, Studio: s.Title, ID: uniqueID{"telegram", true, a.PeerKey}}
+		show := nfo{XMLName: xml.Name{Local: "tvshow"}, Title: s.Title, Studio: s.Title, Genres: genres, ID: uniqueID{"telegram", true, a.PeerKey}}
 		meta = writeXML(filepath.Join(root, "tvshow.nfo"), show)
 		v.XMLName.Local = "episodedetails"
 		v.Season = a.SeasonYear
@@ -185,10 +226,11 @@ func (g *Generator) GenerateAssets(ctx context.Context, a store.Task, s store.So
 	path := a.FinalPath
 	stem := strings.TrimSuffix(path, filepath.Ext(path))
 	dir := filepath.Dir(path)
+	mode := a.EffectiveMediaMode(s)
 	meta := WriteNFO(a, s)
 	var cover error
 	poster := stem + "-poster.jpg"
-	switch s.MediaMode {
+	switch mode {
 	case "tvshow":
 		if a.SeasonYear <= 0 || a.EpisodeNum <= 0 {
 			return Result{Warning: errors.New("剧集缺少分集号")}
@@ -201,10 +243,10 @@ func (g *Generator) GenerateAssets(ctx context.Context, a store.Task, s store.So
 		return Result{Warning: errors.New("未知媒体布局")}
 	}
 	cover = g.frame(ctx, path, poster, a.DurationSec*.1)
-	if s.MediaMode == "movie" {
+	if mode == "movie" {
 		cover = errors.Join(cover, g.frame(ctx, path, filepath.Join(dir, "fanart.jpg"), a.DurationSec*.35))
 	}
-	if s.MediaMode == "tvshow" && cover == nil {
+	if mode == "tvshow" && cover == nil {
 		// 频道封面只创建一次，保留管理员后来更换的图片。
 		rootPoster := filepath.Join(filepath.Dir(dir), "poster.jpg")
 		if e := os.Link(poster, rootPoster); e != nil && !errors.Is(e, os.ErrExist) {
@@ -226,7 +268,11 @@ func (g *Generator) RegenerateAssets(ctx context.Context, taskID int64) error {
 	if e != nil {
 		return e
 	}
-	path, e := config.ValidateAllowedPath(a.FinalPath, []string{s.TargetDir})
+	roots := []string{s.TargetDir}
+	if a.ResolvedTargetDir != "" && !slices.Contains(roots, a.ResolvedTargetDir) {
+		roots = append(roots, a.ResolvedTargetDir)
+	}
+	path, e := config.ValidateAllowedPath(a.FinalPath, roots)
 	if e != nil {
 		return e
 	}
@@ -242,4 +288,35 @@ func (g *Generator) RegenerateAssets(ctx context.Context, taskID int64) error {
 	}
 	v := g.GenerateAssets(ctx, a, s)
 	return errors.Join(v.Warning, g.db.Write(ctx, func(tx *store.Tx) error { return tx.SetAssets(a.Fence(), v.NFO, v.Poster) }))
+}
+
+// RemoveTaskFiles 在白名单校验通过后安全移除单条任务对应的视频及同名伴生元数据，绝不递归删除目录。
+func RemoveTaskFiles(a store.Task, s store.Source, allowedRoots []string) error {
+	if strings.TrimSpace(a.FinalPath) == "" {
+		return nil
+	}
+	real, err := config.ValidateAllowedPath(a.FinalPath, allowedRoots)
+	if err != nil {
+		return err
+	}
+	if real != filepath.Clean(a.FinalPath) {
+		return errors.New("拒绝删除包含符号链接的归档路径")
+	}
+	if err := os.Remove(real); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	stem := strings.TrimSuffix(real, filepath.Ext(real))
+	for _, asset := range []string{stem + ".nfo", stem + "-poster.jpg", stem + "-thumb.jpg"} {
+		if err := os.Remove(asset); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if a.EffectiveMediaMode(s) == "movie" {
+		dir := filepath.Dir(real)
+		for _, name := range []string{"poster.jpg", "fanart.jpg"} {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+		_ = os.Remove(dir)
+	}
+	return nil
 }

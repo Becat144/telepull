@@ -36,22 +36,58 @@ func (r queries) AllScans() ([]ScanJob, error) {
 }
 
 func (r queries) TaskPage(status string, sourceID int64, limit, offset int) ([]Task, int, error) {
+	return r.TaskPageFiltered("", status, sourceID, "", limit, offset)
+}
+
+func (r queries) TaskPageFiltered(scope, status string, sourceID int64, search string, limit, offset int) ([]Task, int, error) {
 	where := " WHERE 1=1"
 	var args []any
 	if status != "" {
 		where += " AND status=?"
 		args = append(args, status)
+	} else if scope == "active" {
+		where += " AND status IN ('downloading','moving','pending','paused','failed')"
+	} else if scope == "history" {
+		where += " AND status IN ('completed','cancelled')"
 	}
 	if sourceID > 0 {
 		where += " AND source_id=?"
 		args = append(args, sourceID)
 	}
+	if search != "" {
+		where += ` AND (instr(lower(file_name),lower(?))>0 OR instr(lower(caption),lower(?))>0 OR instr(lower(final_path),lower(?))>0 OR instr(lower(matched_rule_name),lower(?))>0 OR instr(lower(matched_tags_json),lower(?))>0 OR instr(lower(peer_key),lower(?))>0 OR CAST(msg_id AS TEXT)=?)`
+		args = append(args, search, search, search, search, search, search, search)
+	}
 	total, err := get[int](r, "SELECT count(*) FROM download_tasks"+where, args...)
 	if err != nil {
 		return nil, 0, err
 	}
-	items, err := list[Task](r, "SELECT * FROM download_tasks"+where+" ORDER BY priority DESC,id DESC LIMIT ? OFFSET ?", append(args, limit, offset)...)
+	order := " ORDER BY priority DESC,id DESC"
+	if scope == "active" && status == "" {
+		order = ` ORDER BY CASE status WHEN 'downloading' THEN 0 WHEN 'moving' THEN 1 WHEN 'pending' THEN 2 WHEN 'paused' THEN 3 ELSE 4 END ASC, priority DESC, id DESC`
+	} else if scope == "history" {
+		order = " ORDER BY coalesce(completed_at,created_at) DESC, id DESC"
+	}
+	items, err := list[Task](r, "SELECT * FROM download_tasks"+where+order+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	return items, total, err
+}
+
+func (r queries) ActiveSiblings(taskID int64) ([]Task, error) {
+	a, err := r.Task(taskID)
+	if err != nil || a.BatchID == nil || *a.BatchID <= 0 {
+		return nil, err
+	}
+	return list[Task](r, "SELECT * FROM download_tasks WHERE batch_id=? AND id<>? AND status='downloading' ORDER BY id", *a.BatchID, taskID)
+}
+
+func (r queries) TaskIDsByStatus(status string, sourceID int64) ([]int64, error) {
+	where := " WHERE status=?"
+	args := []any{status}
+	if sourceID > 0 {
+		where += " AND source_id=?"
+		args = append(args, sourceID)
+	}
+	return list[int64](r, "SELECT id FROM download_tasks"+where+" ORDER BY id ASC", args...)
 }
 
 func (tx *Tx) SetPriority(id int64, priority *int64) error {

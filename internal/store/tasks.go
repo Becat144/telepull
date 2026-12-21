@@ -88,12 +88,25 @@ func (tx *Tx) EnqueueOrRetryTx(req EnqueueRequest) (int64, error) {
 		}
 	}
 	if req.RetryID == 0 {
+		if a.MatchedTagsJSON == "" {
+			a.MatchedTagsJSON = "[]"
+		}
+		if a.NFOGenresJSON == "" {
+			a.NFOGenresJSON = "[]"
+		}
+		if a.ExtraTagsJSON == "" {
+			a.ExtraTagsJSON = "[]"
+		}
 		err = tx.saveID(&a.ID, `INSERT INTO download_tasks(account_id,source_id,scan_job_id,peer_key,msg_id,grouped_id,
  part_index,part_total,tg_file_unique_id,file_name,file_size,duration_sec,width,height,mime_type,
- caption,msg_date,tdl_msg_json,priority,status)
+ caption,msg_date,tdl_msg_json,season_year,episode_num,priority,redownload_strategy,replaces_task_id,
+ matched_rule_name,matched_tags_json,resolved_target_dir,resolved_media_mode,resolved_category,
+ resolved_template,nfo_genres_json,extra_tags_json,status)
  VALUES(:account_id,:source_id,:scan_job_id,:peer_key,:msg_id,:grouped_id,:part_index,:part_total,
  :tg_file_unique_id,:file_name,:file_size,:duration_sec,:width,:height,:mime_type,:caption,:msg_date,
- :tdl_msg_json,:priority,'pending') RETURNING id`, a)
+ :tdl_msg_json,:season_year,:episode_num,:priority,:redownload_strategy,:replaces_task_id,
+ :matched_rule_name,:matched_tags_json,:resolved_target_dir,:resolved_media_mode,:resolved_category,
+ :resolved_template,:nfo_genres_json,:extra_tags_json,'pending') RETURNING id`, a)
 	} else {
 		update := `status='pending',batch_id=NULL,download_verified_at=NULL,verified_size=0,verified_sha256='',
  downloaded_bytes=0,publish_state='',intended_final_path='',staging_path='',final_path='',nfo_generated=0,poster_generated=0`
@@ -146,6 +159,20 @@ func (tx *Tx) Requeue(f Fence) error {
 	return tx.update(f, "status='pending',batch_id=NULL,downloaded_bytes=0,retry_count=retry_count+1", "status='downloading'")
 }
 
+func (tx *Tx) StallRequeue(f Fence, maxStallRetries int64) (bool, error) {
+	a, err := tx.Task(f.ID)
+	if err != nil {
+		return false, err
+	}
+	if a.Fence() != f || a.Status != "downloading" {
+		return false, ErrStale
+	}
+	if a.StallRetryCount >= maxStallRetries {
+		return false, nil
+	}
+	return true, tx.update(f, "status='pending',batch_id=NULL,downloaded_bytes=0,stall_retry_count=stall_retry_count+1,priority=max(priority,1)", "status='downloading'")
+}
+
 func (tx *Tx) Pause(f Fence, reason string) error {
 	switch reason {
 	case "user", "disk_low", "storage_unavailable", "account_mismatch", "auth_expired":
@@ -177,6 +204,69 @@ func (tx *Tx) Cancel(f Fence) error {
 
 func (tx *Tx) Fail(f Fence, code, msg string) error {
 	return tx.update(f, "status='failed',error_code=?,error_msg=?", "status IN ('downloading','moving')", code, redact.RedactString(msg))
+}
+
+// ResetForRedownload 丢弃已暂停或下载中的旧状态，递增代次并重排到队首重新下载。
+func (tx *Tx) ResetForRedownload(f Fence) error {
+	return tx.update(f, `status='pending',pause_reason='none',batch_id=NULL,attempt_id=attempt_id+1,
+ downloaded_bytes=0,retry_count=0,error_code='',error_msg='',
+ download_verified_at=NULL,verified_size=0,verified_sha256='',
+ publish_state='',intended_final_path='',staging_path='',final_path='',
+ nfo_generated=0,poster_generated=0,priority=max(priority,1)`,
+		"status IN ('downloading','paused')")
+}
+
+// RequeueRedownload 将失败或已取消的任务重置为全新下载并清零重试次数，仍受活跃任务去重保护。
+func (tx *Tx) RequeueRedownload(id int64) (int64, error) {
+	a, err := tx.Task(id)
+	if err != nil {
+		return 0, err
+	}
+	if a.Status != "failed" && a.Status != "cancelled" {
+		return 0, ErrStale
+	}
+	src, err := tx.Source(a.SourceID)
+	if err != nil {
+		return 0, err
+	}
+	if src.Deleted {
+		return 0, errors.New("请先重新添加该订阅源")
+	}
+	if a.AccountID != src.AccountID || a.PeerKey != src.PeerKey {
+		return 0, errors.New("消息与来源的账号或对话不一致")
+	}
+	var dup bool
+	err = tx.db.Get(&dup, `SELECT EXISTS(SELECT 1 FROM download_tasks WHERE account_id=? AND peer_key=? AND msg_id=? AND `+active+`)`,
+		a.AccountID, a.PeerKey, a.MsgID)
+	if err != nil {
+		return 0, err
+	}
+	if dup {
+		return 0, ErrDuplicate
+	}
+	if a.TGFileUniqueID != "" {
+		err = tx.db.Get(&dup, `SELECT EXISTS(SELECT 1 FROM downloaded_index WHERE account_id=? AND tg_file_unique_id=?
+ AND NOT (peer_key=? AND msg_id=?))
+ OR EXISTS(SELECT 1 FROM download_tasks WHERE account_id=? AND tg_file_unique_id=? AND `+active+`)`,
+			a.AccountID, a.TGFileUniqueID, a.PeerKey, a.MsgID, a.AccountID, a.TGFileUniqueID)
+		if err != nil {
+			return 0, err
+		}
+		if dup {
+			return 0, ErrDuplicate
+		}
+	}
+	err = changed(tx.db.Exec(`UPDATE download_tasks SET
+ status='pending',pause_reason='none',batch_id=NULL,attempt_id=attempt_id+1,
+ downloaded_bytes=0,retry_count=0,error_code='',error_msg='',
+ download_verified_at=NULL,verified_size=0,verified_sha256='',
+ publish_state='',intended_final_path='',staging_path='',final_path='',
+ nfo_generated=0,poster_generated=0,priority=max(priority,1)
+ WHERE id=? AND status IN ('failed','cancelled')`, a.ID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrStale
+	}
+	return a.ID, err
 }
 
 func (tx *Tx) Verify(f Fence, size int64, sha string) error {
@@ -245,9 +335,21 @@ func (tx *Tx) DeleteTask(id int64) error {
 	return changed(tx.db.Exec("DELETE FROM download_tasks WHERE id=? AND status IN ('cancelled','failed','completed')", id))
 }
 
+func (tx *Tx) DeleteDownloadedByMsg(accountID int64, peerKey string, msgID int64) error {
+	return tx.exec("DELETE FROM downloaded_index WHERE account_id=? AND peer_key=? AND msg_id=?", accountID, peerKey, msgID)
+}
+
 func (s *Store) CompletedTasks() ([]Task, error) {
 	var rows []Task
 	return rows, s.reader.Select(&rows, "SELECT * FROM download_tasks WHERE status='completed' ORDER BY id")
+}
+
+func (s *Store) CompletedTasksBySource(sourceID int64) ([]Task, error) {
+	var rows []Task
+	if sourceID <= 0 {
+		return s.CompletedTasks()
+	}
+	return rows, s.reader.Select(&rows, "SELECT * FROM download_tasks WHERE status='completed' AND source_id=? ORDER BY id", sourceID)
 }
 
 // UpdateArchivedPath 在离线重命名整理后同步更新任务记录与去重索引中的归档路径。

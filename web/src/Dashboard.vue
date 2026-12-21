@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { Activity, ArrowUpRight, CheckCircle2, Clock3, CloudDownload, HardDrive, Radio, Server, TriangleAlert, Video } from 'lucide-vue-next'
-import { bytes, dashboard as d, duration, percent, samples, speed, when } from './api'
+import { computed, ref } from 'vue'
+import {
+  Activity, ArrowUpRight, CheckCircle2, Clock3, CloudDownload,
+  Crown, HardDrive, Link2, Pause, Play, Radio, Server, TriangleAlert, Video,
+} from 'lucide-vue-next'
+import { bytes, dashboard as d, duration, percent, post, refresh, run, samples, speed, when } from './api'
 import { statuses } from './models'
 
-defineEmits<{ connect: [] }>()
+defineEmits<{ connect: []; quick: [] }>()
 
 const metrics = [
   { status: 'downloading', icon: CloudDownload },
@@ -22,6 +25,19 @@ const coords = computed(() =>
 const points = computed(() => coords.value.map(p => `${p.x},${p.y}`).join(' '))
 const lastPoint = computed(() => coords.value[coords.value.length - 1])
 const speedParts = computed(() => bytes(speed.value).split(' '))
+const busy = ref(false)
+
+async function togglePause() {
+  if (busy.value || !d.value) return
+  const paused = !!d.value.download_paused
+  busy.value = true
+  await run(async () => {
+    if (paused) await post('downloader/resume')
+    else await post('downloader/pause', { mode: 'graceful' })
+    await refresh()
+  }, paused ? '已恢复下载队列' : (d.value.counts?.downloading ? '已设为安全暂停：当前文件完成后停下' : '已暂停下载队列'))
+  busy.value = false
+}
 </script>
 <template>
   <template v-if="d">
@@ -44,8 +60,15 @@ const speedParts = computed(() => bytes(speed.value).split(' '))
         </div>
         <div class="readout-bar">
           <div class="readout">{{ speedParts[0] }} <small>{{ speedParts[1] }}/s</small></div>
-          <small v-if="d.counts?.downloading">正在并行下载 {{ d.counts.downloading }} 个任务</small>
-          <small v-else>当前空闲，等待新视频任务</small>
+          <div class="row" style="gap:10px;flex-wrap:wrap">
+            <small v-if="d.download_pausing" class="warning">当前文件下完后自动暂停</small>
+            <small v-else-if="d.download_paused" class="warning">下载队列已暂停</small>
+            <small v-else-if="d.counts?.downloading">正在并行传输 {{ d.counts.downloading }} 个任务</small>
+            <small v-else>当前空闲，等待新视频任务</small>
+            <button type="button" @click="$emit('quick')"><Link2 />链接随手下</button>
+            <button v-if="d.download_paused" class="primary" :disabled="busy" @click="togglePause"><Play />继续下载</button>
+            <button v-else-if="(d.counts?.downloading || 0) + (d.counts?.pending || 0) > 0" class="btn-warn" :disabled="busy" @click="togglePause"><Pause />安全暂停</button>
+          </div>
         </div>
         <div class="chart">
           <svg viewBox="0 0 600 150" preserveAspectRatio="none" role="img" :aria-label="'最近一分钟最高速率 ' + bytes(Math.max(0, ...samples)) + '/s'">
@@ -66,30 +89,35 @@ const speedParts = computed(() => bytes(speed.value).split(' '))
 
       <section class="panel stack runtime">
         <div class="row split">
-          <h2 class="heading-with-icon"><Server />服务健康</h2>
-          <button class="link" @click="$emit('connect')">会话管理<ArrowUpRight /></button>
+          <h2 class="heading-with-icon"><Server />账号与服务健康</h2>
+          <RouterLink class="link" to="/settings">账号详情<ArrowUpRight /></RouterLink>
         </div>
         <div class="kv-list">
           <div class="kv-row">
-            <span>控制会话</span>
-            <span class="pill" :class="d.telegram.online ? 'completed' : 'failed'">{{ d.telegram.online ? '在线' : '离线' }}</span>
-          </div>
-          <div class="kv-row">
-            <span>下载会话</span>
-            <span class="pill" :class="!d.telegram.dual_session ? '' : d.telegram.download_online ? 'completed' : 'failed'">
-              {{ !d.telegram.dual_session ? '共用控制会话' : d.telegram.download_online ? '在线' : '离线' }}
+            <span>Telegram 账号</span>
+            <span class="row" style="gap:6px">
+              <span v-if="d.telegram.profile?.is_premium" class="pill vip"><Crown style="width:12px;height:12px" />VIP</span>
+              <span class="pill" :class="d.telegram.online ? 'completed' : 'failed'">
+                {{ d.telegram.online ? (d.telegram.profile?.display_name || '已连接') : '未登录' }}
+              </span>
             </span>
           </div>
           <div class="kv-row">
+            <span>通道模式</span>
+            <span class="pill" :class="d.telegram.dual_session && d.telegram.download_online ? 'downloading' : ''">
+              {{ d.telegram.dual_session && d.telegram.download_online ? '双通道并发（边下边扫）' : '单通道（默认免二次登录）' }}
+            </span>
+          </div>
+          <div class="kv-row">
+            <span>今日 / 累计入库</span>
+            <b>{{ d.telegram.stats?.today_files || 0 }} 个 · 共 {{ bytes(d.telegram.stats?.total_bytes || 0) }}</b>
+          </div>
+          <div class="kv-row">
             <span>下载引擎</span>
-            <b :class="d.engine_ready ? 'good' : 'danger'">{{ d.engine_mode }} · {{ d.engine_ready ? '就绪' : '未就绪' }}</b>
+            <b :class="d.engine_ready ? 'good' : 'danger'">{{ d.engine_mode }} {{ d.tdl_version }} · {{ d.engine_ready ? '就绪' : '未就绪' }}</b>
           </div>
           <div class="kv-row">
-            <span>tdl 核心</span>
-            <b class="clip mono" :title="d.tdl_version">{{ d.tdl_version || '不可用' }}</b>
-          </div>
-          <div class="kv-row">
-            <span>FFmpeg</span>
+            <span>FFmpeg 封面</span>
             <b class="clip mono" :title="d.ffmpeg_version">{{ d.ffmpeg_version || '未启用' }}</b>
           </div>
         </div>
@@ -99,20 +127,27 @@ const speedParts = computed(() => bytes(speed.value).split(' '))
       <section class="panel">
         <div class="row split" style="margin-bottom:8px">
           <h2 class="heading-with-icon"><Video />最近入库</h2>
-          <RouterLink class="link" to="/tasks">查看队列<ArrowUpRight /></RouterLink>
+          <RouterLink class="link" :to="{ path: '/tasks', query: { status: 'completed' } }">查看历史<ArrowUpRight /></RouterLink>
         </div>
         <div v-for="t in d.recent" :key="t.id" class="record">
           <span class="badge-icon brand" style="width:36px;height:36px;border-radius:9px"><Video style="width:17px;height:17px" /></span>
           <div class="grow">
             <strong class="clip" :title="t.final_path">{{ t.final_path?.split(/[\\/]/).pop() || t.file_name || '视频 #' + t.msg_id }}</strong>
-            <small>{{ bytes(t.file_size) }} · {{ when(t.completed_at) }}</small>
+            <small>
+              {{ bytes(t.file_size) }}
+              <template v-if="t.resolved_category"> · #{{ t.resolved_category }}</template>
+              · {{ when(t.completed_at) }}
+            </small>
           </div>
           <span class="pill" :class="t.status">{{ statuses[t.status] || t.status }}</span>
         </div>
         <div v-if="!d.recent?.length" class="empty">
           <CloudDownload />
           <span>还没有已入库的视频任务</span>
-          <RouterLink to="/sources" class="button primary">添加订阅源</RouterLink>
+          <div class="row" style="gap:8px">
+            <RouterLink to="/sources" class="button primary">添加订阅源</RouterLink>
+            <button type="button" @click="$emit('quick')"><Link2 />单链接下载</button>
+          </div>
         </div>
       </section>
 

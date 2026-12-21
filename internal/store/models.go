@@ -20,6 +20,7 @@ type Dialog struct {
 
 type Source struct {
 	Deleted              bool   `db:"deleted" json:"-"`
+	IsSystem             bool   `db:"is_system" json:"is_system"`
 	ID                   int64  `db:"id" json:"id"`
 	AccountID            int64  `db:"account_id" json:"account_id"`
 	PeerKey              string `db:"peer_key" json:"peer_key"`
@@ -38,7 +39,16 @@ type Source struct {
 	MediaMode            string `db:"media_mode" json:"media_mode"`
 	NamingTemplate       string `db:"naming_template" json:"naming_template"`
 	FilterRulesJSON      string `db:"filter_rules_json" json:"filter_rules_json"`
+	RoutingRulesJSON     string `db:"routing_rules_json" json:"routing_rules_json"`
+	ContextTagJSON       string `db:"context_tag_json" json:"-"`
 	UpdatedAt            int64  `db:"updated_at" json:"updated_at"`
+}
+
+type ContextTagState struct {
+	Tags        []string `json:"tags"`
+	AnchorMsgID int64    `json:"anchor_msg_id"`
+	AnchorDate  int64    `json:"anchor_date"`
+	ExpiresAt   int64    `json:"expires_at"`
 }
 
 type MediaGroup struct {
@@ -127,8 +137,40 @@ type Task struct {
 	NFOGenerated       bool    `db:"nfo_generated" json:"nfo_generated"`
 	PosterGenerated    bool    `db:"poster_generated" json:"poster_generated"`
 	Priority           int64   `db:"priority" json:"priority"`
+	RedownloadStrategy string  `db:"redownload_strategy" json:"redownload_strategy"`
+	ReplacesTaskID     *int64  `db:"replaces_task_id" json:"replaces_task_id"`
+	MatchedRuleName    string  `db:"matched_rule_name" json:"matched_rule_name"`
+	MatchedTagsJSON    string  `db:"matched_tags_json" json:"matched_tags_json"`
+	ResolvedTargetDir  string  `db:"resolved_target_dir" json:"resolved_target_dir"`
+	ResolvedMediaMode  string  `db:"resolved_media_mode" json:"resolved_media_mode"`
+	ResolvedCategory   string  `db:"resolved_category" json:"resolved_category"`
+	ResolvedTemplate   string  `db:"resolved_template" json:"resolved_template"`
+	NFOGenresJSON      string  `db:"nfo_genres_json" json:"nfo_genres_json"`
+	ExtraTagsJSON      string  `db:"extra_tags_json" json:"extra_tags_json"`
+	StallRetryCount    int64   `db:"stall_retry_count" json:"stall_retry_count"`
 	CreatedAt          int64   `db:"created_at" json:"created_at"`
 	CompletedAt        *int64  `db:"completed_at" json:"completed_at"`
+}
+
+func (a Task) EffectiveTargetDir(s Source) string {
+	if a.ResolvedTargetDir != "" {
+		return a.ResolvedTargetDir
+	}
+	return s.TargetDir
+}
+
+func (a Task) EffectiveMediaMode(s Source) string {
+	if a.ResolvedMediaMode != "" {
+		return a.ResolvedMediaMode
+	}
+	return s.MediaMode
+}
+
+func (a Task) EffectiveTemplate(s Source) string {
+	if a.ResolvedTemplate != "" {
+		return a.ResolvedTemplate
+	}
+	return s.NamingTemplate
 }
 
 type Downloaded struct {

@@ -279,3 +279,89 @@ func TestQueueBrowseProbeAndPoster(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueGlobalPauseAndRedownloadAPI(t *testing.T) {
+	q := newQueueAPI(t)
+	ctx := context.Background()
+	q.request("POST", "sources", `{"peer_key":"channel:1","media_mode":"flat"}`, true)
+	q.request("POST", "scans", `{"source_id":1,"mode":"all"}`, true)
+	if e := q.scanner.Step(ctx, 1); e != nil {
+		t.Fatal(e)
+	}
+	// 全局暂停 / 恢复
+	if got := q.request("POST", "downloader/pause", `{}`, true); got["paused"] != true {
+		t.Fatal(got)
+	}
+	if !q.paused.Load() || !q.dl.Paused() {
+		t.Fatal("全局暂停状态未生效")
+	}
+	row, e := q.db.Setting("download_paused")
+	if e != nil || row.Value != "true" {
+		t.Fatal("全局暂停未持久化", row, e)
+	}
+	q.dl.Reserve = 0
+	q.dl.Assets = media.New(q.db, filepath.Join(q.dir, "missing-ffmpeg"))
+	if e := q.dl.RunOnce(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if a, _ := q.db.Task(1); a.Status != "pending" {
+		t.Fatalf("全局暂停期间不应下载任务: %+v", a)
+	}
+	if got := q.request("POST", "downloader/resume", `{}`, true); got["paused"] != false {
+		t.Fatal(got)
+	}
+	if q.paused.Load() || q.dl.Paused() {
+		t.Fatal("全局恢复状态未生效")
+	}
+
+	// 将任务 1、2 设为失败，任务 3 设为取消
+	if e := q.db.Write(ctx, func(tx *store.Tx) error {
+		b := store.Batch{Status: "running"}
+		if e := tx.SaveBatch(&b); e != nil {
+			return e
+		}
+		for _, id := range []int64{1, 2} {
+			f, e := tx.StartTask(id, b.ID)
+			if e != nil {
+				return e
+			}
+			if e := tx.Fail(f, "download", "context deadline exceeded"); e != nil {
+				return e
+			}
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	q.request("POST", "tasks/3/cancel", ``, true)
+
+	// 单条重新下载已取消任务
+	q.request("POST", "tasks/3/redownload", ``, true)
+	if a, _ := q.db.Task(3); a.Status != "pending" {
+		t.Fatalf("已取消任务重下失败: %+v", a)
+	}
+
+	// 一键重下全部失败任务（不传 ids）
+	got := q.request("POST", "tasks/batch", `{"action":"redownload_failed"}`, true)
+	if got["affected"] != float64(2) {
+		t.Fatalf("一键重下全部失败异常: %v", got)
+	}
+	for _, id := range []int64{1, 2} {
+		if a, _ := q.db.Task(id); a.Status != "pending" || a.RetryCount != 0 {
+			t.Fatalf("失败任务 %d 未重置: %+v", id, a)
+		}
+	}
+
+	// 下载完成后，通过任务接口重新下载已完成任务
+	if e := q.dl.RunOnce(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if a, _ := q.db.Task(1); a.Status != "completed" {
+		t.Fatalf("任务 1 未完成: %+v", a)
+	}
+	q.request("POST", "tasks/1/redownload", ``, true)
+	q.request("POST", "tasks/1/redownload", ``, false)
+	if n, e := q.db.PendingCount(); e != nil || n != 1 {
+		t.Fatalf("已完成任务重下后待下载数量异常: n=%d err=%v", n, e)
+	}
+}

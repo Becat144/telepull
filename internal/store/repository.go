@@ -74,6 +74,10 @@ func (r queries) Dialogs() ([]Dialog, error) {
 }
 
 func (r queries) Sources() ([]Source, error) {
+	return list[Source](r, "SELECT * FROM sources WHERE deleted=0 AND is_system=0 ORDER BY id")
+}
+
+func (r queries) AllSources() ([]Source, error) {
 	return list[Source](r, "SELECT * FROM sources WHERE deleted=0 ORDER BY id")
 }
 
@@ -167,10 +171,12 @@ func (tx *Tx) DeleteDialog(key string) error {
 func (tx *Tx) SaveSource(v *Source) error {
 	return tx.saveID(&v.ID, `INSERT INTO sources (id,account_id,peer_key,peer_type,raw_peer_id,tdl_chat_arg,
     title,username,enabled,auto_watch,poll_interval_sec,watermark_initialized,
-    last_seen_msg_id,last_polled_at,target_dir,media_mode,naming_template,filter_rules_json)
+    last_seen_msg_id,last_polled_at,target_dir,media_mode,naming_template,filter_rules_json,
+    routing_rules_json,context_tag_json,is_system)
  VALUES (NULLIF(:id,0),:account_id,:peer_key,:peer_type,:raw_peer_id,:tdl_chat_arg,
     :title,:username,:enabled,:auto_watch,:poll_interval_sec,:watermark_initialized,
-    :last_seen_msg_id,:last_polled_at,:target_dir,:media_mode,:naming_template,:filter_rules_json)
+    :last_seen_msg_id,:last_polled_at,:target_dir,:media_mode,:naming_template,:filter_rules_json,
+    :routing_rules_json,:context_tag_json,:is_system)
  ON CONFLICT(account_id,peer_key) DO UPDATE SET
     peer_type=excluded.peer_type,raw_peer_id=excluded.raw_peer_id,
     tdl_chat_arg=excluded.tdl_chat_arg,title=excluded.title,
@@ -178,8 +184,37 @@ func (tx *Tx) SaveSource(v *Source) error {
     auto_watch=excluded.auto_watch,poll_interval_sec=excluded.poll_interval_sec,
     target_dir=excluded.target_dir,media_mode=excluded.media_mode,
     naming_template=excluded.naming_template,filter_rules_json=excluded.filter_rules_json,
+    routing_rules_json=excluded.routing_rules_json,
+    is_system=excluded.is_system,
     deleted=0,
     updated_at=unixepoch() RETURNING id`, v)
+}
+
+func (tx *Tx) UpdateContextTag(sourceID int64, rawJSON string) error {
+	return changed(tx.db.Exec("UPDATE sources SET context_tag_json=?,updated_at=unixepoch() WHERE id=?", rawJSON, sourceID))
+}
+
+func (tx *Tx) EnsureQuickSource(v Source) (Source, error) {
+	cur, err := tx.SourceByPeer(v.AccountID, v.PeerKey)
+	if err == nil && !cur.Deleted {
+		return cur, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Source{}, err
+	}
+	v.IsSystem = true
+	v.Enabled = false
+	v.AutoWatch = false
+	if v.PollIntervalSec <= 0 {
+		v.PollIntervalSec = 300
+	}
+	if v.FilterRulesJSON == "" {
+		v.FilterRulesJSON = "{}"
+	}
+	if err := tx.SaveSource(&v); err != nil {
+		return Source{}, err
+	}
+	return tx.Source(v.ID)
 }
 
 func (tx *Tx) DeleteSource(key int64) error { return tx.exec("DELETE FROM sources WHERE id=?", key) }

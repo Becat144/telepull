@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -207,6 +208,9 @@ func (s *Server) monitor() {
 				n, _ := s.db.DiskPaused()
 				if low != n || !sameWarnings(v, volumes) {
 					s.hub.broadcast("disk_warning", M{"volumes": v, "paused": n})
+					if n > 0 && s.notifier != nil {
+						s.notifier.NotifyAlert("disk_low", "TG 视频下载器 · 存储空间不足", fmt.Sprintf("检测到磁盘剩余空间低于预留水位，已有 %d 个下载任务自动暂停。", n), 2*time.Hour)
+					}
 				}
 				low = n
 				volumes = v

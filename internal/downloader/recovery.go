@@ -50,7 +50,7 @@ func (d *Downloader) cleanup(a store.Task) error {
 		if e != nil {
 			return e
 		}
-		if e = guardDir(filepath.Dir(a.StagingPath), s.TargetDir); e != nil {
+		if e = guardDir(filepath.Dir(a.StagingPath), a.EffectiveTargetDir(s)); e != nil {
 			return e
 		}
 		if !strings.Contains(filepath.Base(a.StagingPath), fmt.Sprintf(".tgdl_%d_", a.ID)) || !strings.HasSuffix(a.StagingPath, ".tmp") {
@@ -143,7 +143,7 @@ func (d *Downloader) RecoverOnStartup(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
-		if _, e = d.target(ctx, s); e != nil {
+		if _, e = d.taskTarget(ctx, a, s); e != nil {
 			blocked[a.Fence().BatchID] = true
 			if a.Status != "paused" && a.Status != "completed" {
 				if e = d.DB.Write(ctx, func(tx *store.Tx) error { return tx.StorageUnavailable(a.Fence()) }); e != nil {
@@ -204,7 +204,7 @@ func (d *Downloader) recoverOne(ctx context.Context, a store.Task) error {
 	if e != nil {
 		return e
 	}
-	if _, e = d.target(ctx, s); e != nil {
+	if _, e = d.taskTarget(ctx, a, s); e != nil {
 		return e
 	}
 	if a.Status == "paused" && a.PauseReason == "storage_unavailable" {
@@ -221,7 +221,7 @@ func (d *Downloader) recoverOne(ctx context.Context, a store.Task) error {
 	}
 	for _, p := range []string{a.StagingPath, a.FinalPath, a.IntendedFinalPath} {
 		if p != "" {
-			if e = guardDir(filepath.Dir(p), s.TargetDir); e != nil {
+			if e = guardDir(filepath.Dir(p), a.EffectiveTargetDir(s)); e != nil {
 				// 修改来源目标后，历史归档可能已离开新目录。保留记录且不清理旧路径。
 				if a.Status == "completed" {
 					return d.DB.Write(ctx, func(tx *store.Tx) error {

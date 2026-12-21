@@ -13,8 +13,9 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
-func loadCategories(db *store.Store) (ruleengine.CategoryConfig, error) {
-	cfg := ruleengine.DefaultCategoryConfig()
+func loadRouting(db *store.Store) (ruleengine.RoutingConfig, error) {
+	cfg := ruleengine.DefaultRoutingConfig()
+	cfg.RoutingMode = "custom_only"
 	row, err := db.Setting("web_settings")
 	if errors.Is(err, sql.ErrNoRows) {
 		return cfg, nil
@@ -24,11 +25,17 @@ func loadCategories(db *store.Store) (ruleengine.CategoryConfig, error) {
 	}
 	var payload struct {
 		Categories ruleengine.CategoryConfig `json:"categories"`
+		Routing    ruleengine.RoutingConfig  `json:"routing"`
 	}
 	if err := json.Unmarshal([]byte(row.Value), &payload); err != nil {
 		return cfg, err
 	}
-	return payload.Categories.Normalize(), nil
+	r := payload.Routing.Normalize()
+	if len(r.Rules) == 0 && r.FallbackMode == "none" && len(r.ExcludeTags) == 0 && r.TagIngestMode == "all" && payload.Categories.Enabled {
+		return ruleengine.RoutingFromCategories(payload.Categories), nil
+	}
+	r.RoutingMode = "custom_only"
+	return r, nil
 }
 
 func runReorg(ctx context.Context, args []string, db *store.Store, out io.Writer) error {
@@ -40,11 +47,11 @@ func runReorg(ctx context.Context, args []string, db *store.Store, out io.Writer
 			return errors.New("用法 tg-fnos-dl reorg [--dry-run]")
 		}
 	}
-	cats, err := loadCategories(db)
+	routing, err := loadRouting(db)
 	if err != nil {
 		return err
 	}
-	res, err := media.Reorg(ctx, db, cats, dryRun, func(line string) {
+	res, err := media.ReorgWithRouting(ctx, db, 0, routing, nil, dryRun, func(line string) {
 		fmt.Fprintln(out, line)
 	})
 	if err != nil {

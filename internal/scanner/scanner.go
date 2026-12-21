@@ -16,14 +16,16 @@ import (
 )
 
 type Scanner struct {
-	DB        *store.Store
-	Sessions  *engine.Sessions
-	Rule      ruleengine.Rule
-	High, Low int
+	DB            *store.Store
+	Sessions      *engine.Sessions
+	Rule          ruleengine.Rule
+	GlobalRouting ruleengine.RoutingConfig
+	AllowedRoots  []string
+	High, Low     int
 }
 
 func New(db *store.Store, s *engine.Sessions) *Scanner {
-	return &Scanner{db, s, ruleengine.DefaultRule(), 200, 100}
+	return &Scanner{db, s, ruleengine.DefaultRule(), ruleengine.DefaultRoutingConfig(), nil, 200, 100}
 }
 
 type Request struct {
@@ -145,7 +147,7 @@ func (s *Scanner) PreviewScan(ctx context.Context, r Request) (Preview, error) {
 	if e != nil {
 		return Preview{}, e
 	}
-	m := poller.Merge{Rule: p.Rule, Source: a, JobID: -1}
+	m := poller.Merge{Rule: p.Rule, Source: a, GlobalRouting: s.GlobalRouting, AllowedRoots: s.AllowedRoots, JobID: -1}
 	for cursor := p.FromID - 1; cursor < p.ToID; {
 		msgs, hi, e := s.window(ctx, a, p, cursor)
 		if e != nil {
@@ -250,7 +252,7 @@ func (s *Scanner) Step(ctx context.Context, id int64) error {
 		if cur.Status != j.Status || cur.CursorMsgID != j.CursorMsgID {
 			return store.ErrStale
 		}
-		m := poller.Merge{Source: a, Rule: p.Rule, JobID: id}
+		m := poller.Merge{Source: a, Rule: p.Rule, GlobalRouting: s.GlobalRouting, AllowedRoots: s.AllowedRoots, JobID: id}
 		end := hi == j.UpperBoundMsgID
 		if e = m.Apply(tx, msgs, end, time.Now().Unix()); e != nil {
 			return e

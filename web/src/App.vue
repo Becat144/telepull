@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { ArrowDownToLine, CircleUserRound, ExternalLink,
-  LogOut, Menu, Moon, Settings2, Sun, X } from 'lucide-vue-next'
+import {
+  ArrowDownToLine, CircleUserRound, Crown, ExternalLink,
+  Link2, LogOut, Menu, Moon, Play, Settings2, Sun, X,
+} from 'lucide-vue-next'
 import { appUrl, auth, bytes, connected, dashboard, duration, errorText, openSession, post, refresh, repeat, run, samples, signOut, speed, toast, transportSecure } from './api'
 import Login from './Login.vue'
 import Confirm from './Confirm.vue'
 import { answer } from './confirm'
 import Account from './Account.vue'
 import Drawer from './Drawer.vue'
+import QuickDownload from './QuickDownload.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { navigation } from './router'
 
@@ -17,9 +20,11 @@ const workNav = navigation.slice(0, 4)
 const sysNav = navigation.slice(4)
 
 const dark = ref(matchMedia('(prefers-color-scheme:dark)').matches)
+const hideDualTip = ref(false)
 try {
   const preference = localStorage.getItem('theme')
   if (preference) dark.value = preference === 'dark'
+  hideDualTip.value = localStorage.getItem('hide_dual_tip') === '1'
 } catch { /* 部分飞牛内嵌窗口禁止第三方存储，沿用系统主题。 */ }
 function theme(toggle = false) {
   if (toggle) dark.value = !dark.value
@@ -31,17 +36,30 @@ function theme(toggle = false) {
 }
 theme()
 
+function dismissDualTip() {
+  hideDualTip.value = true
+  try { localStorage.setItem('hide_dual_tip', '1') } catch { /* ignore */ }
+}
+
 const menu = ref(false)
 const user = ref(false)
 const guide = ref(false)
+const quickOpen = ref(false)
 const currentUrl = computed(() => location.origin + router.resolve(route.fullPath).href)
 const bootError = ref('')
+const resuming = ref(false)
 const now = ref(Date.now() / 1000)
 const warning = computed(() => dashboard.value?.disk_paused || dashboard.value?.volumes?.some(v => v.warning))
 const flood = computed(() => (dashboard.value?.flood_until || 0) - now.value)
+const resumeLeft = computed(() => Math.max(0, (dashboard.value?.download_resume_at || 0) - now.value))
+const showDualLagNotice = computed(() => {
+  const d = dashboard.value
+  if (!d || hideDualTip.value || d.telegram.dual_session || !d.counts?.downloading) return false
+  return d.sources?.some(s => s.enabled && s.auto_watch && s.actual_poll_lag_sec > 30)
+})
 
 watch(dashboard, (current, previous) => {
-  if (!current) { guide.value = user.value = menu.value = false; answer(false) }
+  if (!current) { guide.value = quickOpen.value = user.value = menu.value = false; answer(false) }
   else if (!previous) guide.value = !current.telegram.online
 })
 async function init() {
@@ -58,8 +76,17 @@ repeat(() => { if (auth.value?.authenticated && !document.hidden) void run(refre
 async function exit() {
   if (await run(() => post('auth/logout'))) {
     signOut()
-    guide.value = user.value = menu.value = false
+    guide.value = quickOpen.value = user.value = menu.value = false
   }
+}
+async function resumeDownload() {
+  if (resuming.value) return
+  resuming.value = true
+  await run(async () => {
+    await post('downloader/resume')
+    await refresh()
+  }, '已恢复下载队列')
+  resuming.value = false
 }
 </script>
 <template>
@@ -110,9 +137,15 @@ async function exit() {
         <div class="topbar-title">
           <h1 class="clip">{{ route.name }}</h1>
         </div>
-        <button class="status-chip" @click="guide = true">
+        <button v-if="dashboard.telegram.online" class="primary" type="button" @click="quickOpen = true">
+          <Link2 /><span class="wide">链接下载</span>
+        </button>
+        <button class="status-chip" @click="dashboard.telegram.online ? router.push('/settings') : (guide = true)">
           <i :class="{ online: dashboard.telegram.online }" aria-hidden="true" />
-          <span>{{ dashboard.telegram.online ? 'Telegram 在线' : '未登录' }}</span>
+          <Crown v-if="dashboard.telegram.profile?.is_premium" style="width:13px;height:13px;color:var(--amber)" />
+          <span class="clip" style="max-width:128px">
+            {{ dashboard.telegram.online ? (dashboard.telegram.profile?.display_name || 'Telegram 在线') : '未登录' }}
+          </span>
         </button>
         <span class="rate" title="当前实时下载速率">
           <ArrowDownToLine />{{ bytes(speed) }}/s
@@ -138,24 +171,39 @@ async function exit() {
         </div>
       </header>
       <main class="content stack" @click="user = false">
-        <div v-if="dashboard.counts.downloading && !dashboard.telegram.dual_session && dashboard.sources.some(s => s.enabled && s.auto_watch)" class="notice row">
-          <span>本批下载完成后将继续轮询。需要同时检查新消息时，可开启独立下载会话。</span>
-          <button class="link push" @click="guide = true">会话管理</button>
+        <div v-if="dashboard.download_paused && route.path !== '/tasks'" class="notice warn row">
+          <span v-if="dashboard.download_pausing">队列将在当前文件传输完成后安全暂停。</span>
+          <span v-else>
+            下载队列已全局暂停，等待中的任务暂不开始传输。
+            <template v-if="resumeLeft > 0">（{{ duration(resumeLeft) }} 后自动恢复）</template>
+          </span>
+          <button class="primary push" :disabled="resuming" @click="resumeDownload"><Play />继续下载</button>
+        </div>
+        <div v-if="showDualLagNotice" class="notice row">
+          <span>当前正在传输大视频，新消息检查正在排队等待。如需边下边实时检查，可在「系统设置 → Telegram 账号」开启并发加速通道。</span>
+          <button class="plain push" type="button" @click="dismissDualTip">不再提示</button>
         </div>
         <div v-if="flood > 0 || warning || !connected" class="notice warn row">
-          <span v-if="flood > 0">Telegram 限流，约 {{ duration(flood) }} 后恢复。</span>
+          <span v-if="flood > 0">Telegram 限流保护中，约 {{ duration(flood) }} 后自动恢复。</span>
           <span v-if="warning">存储空间不足或卷不可用。{{ dashboard.disk_paused ? dashboard.disk_paused + ' 个任务已暂停。' : '' }}</span>
           <span v-if="!connected">实时连接已断开，正在重连。</span>
         </div>
         <RouterView v-slot="{ Component }">
-          <component :is="Component" :key="route.fullPath" v-on="route.path === '/dashboard' ? { connect: () => guide = true } : {}" />
+          <component
+            :is="Component"
+            :key="route.fullPath"
+            v-on="route.path === '/dashboard' ? { connect: () => (guide = true), quick: () => (quickOpen = true) } : {}"
+          />
         </RouterView>
       </main>
     </div>
+
     <Drawer v-if="guide" title="连接 Telegram" @close="guide = false">
       <div v-if="!transportSecure" class="notice warn">HTTP 会明文传输凭据，建议切换至 HTTPS。</div>
       <Account wizard @finish="guide = false" />
     </Drawer>
+
+    <QuickDownload v-if="quickOpen" @close="quickOpen = false" />
   </div>
   <Confirm />
   <button v-if="toast" class="toast" :class="{ danger: toast.error }" role="alert" @click="toast = undefined">

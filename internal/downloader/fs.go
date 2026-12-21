@@ -104,7 +104,15 @@ func (d *Downloader) rename(from, to string) error {
 
 // 记录首个成功探测到的卷身份。已卸载后即使裸挂载目录仍存在，也不能写入下层卷。
 func (d *Downloader) target(ctx context.Context, s store.Source) (Volume, error) {
-	root, e := config.ValidateAllowedPath(s.TargetDir, d.Roots)
+	return d.targetDir(ctx, s.TargetDir)
+}
+
+func (d *Downloader) taskTarget(ctx context.Context, a store.Task, s store.Source) (Volume, error) {
+	return d.targetDir(ctx, a.EffectiveTargetDir(s))
+}
+
+func (d *Downloader) targetDir(ctx context.Context, dir string) (Volume, error) {
+	root, e := config.ValidateAllowedPath(dir, d.Roots)
 	if e != nil {
 		return Volume{}, e
 	}

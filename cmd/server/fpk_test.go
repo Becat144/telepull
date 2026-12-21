@@ -40,7 +40,7 @@ func TestFPKManifest(t *testing.T) {
 		values[k] = strings.TrimSpace(v)
 	}
 	for k, want := range map[string]string{
-		"appname": "tg-fnos-dl", "version": "1.0.6", "display_name": "TG 视频下载器",
+		"appname": "tg-fnos-dl", "version": "2.0.0", "display_name": "TG 视频下载器",
 		"desc":   "飞牛 NAS 原生免 API 凭证 Telegram 视频自动同步、历史批量下载与飞牛影视归档工具",
 		"source": "thirdparty", "platform": "x86", "os_min_version": "1.2.0",
 		"reloadui": "yes", "service_port": "18880", "checkport": "true", "ctl_stop": "true",

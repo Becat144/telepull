@@ -20,13 +20,14 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/downloader"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/notify"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/poller"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/scanner"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
-var Version = "1.0.6"
+var Version = "2.0.0"
 
 type mountedPrefixKey struct{}
 
@@ -51,9 +52,14 @@ type Server struct {
 	wg      sync.WaitGroup
 	handler http.Handler
 	frames  atomic.Value
-	hub     hub
-	speed   atomic.Int64
-	offline engine.Scheduler
+	hub           hub
+	speed         atomic.Int64
+	paused        atomic.Bool
+	pauseGraceful atomic.Bool
+	resumeAt      atomic.Int64
+	lastRPCAt     atomic.Int64
+	notifier      *notify.Manager
+	offline       engine.Scheduler
 	recheck chan *engine.Sessions
 	// 每次切换账号先停用旧工作组，再创建绑定到新命名空间的调度器。
 	mu                                   sync.RWMutex
@@ -78,9 +84,15 @@ func New(parent context.Context, c config.Config, db *store.Store, api engine.Te
 	ctx, cancel := context.WithCancel(parent)
 	s := &Server{cfg: c, db: db, api: api, auth: a, ctx: ctx, cancel: cancel, recheck: make(chan *engine.Sessions, 1)}
 	s.hub.clients = make(map[*clientWS]bool)
+	s.notifier = notify.NewManager(s.currentProxy, func(e error) { s.audit("notify", e) })
 	if e = s.loadSettings(); e != nil {
 		cancel()
 		return nil, e
+	}
+	if nCfg, nErr := s.loadNotifyConfig(); nErr == nil {
+		s.notifier.UpdateConfig(nCfg)
+	} else {
+		s.audit("notify", nErr)
 	}
 	s.version, e = api.Version(ctx)
 	if e != nil {
@@ -111,6 +123,9 @@ func New(parent context.Context, c config.Config, db *store.Store, api engine.Te
 
 func (s *Server) Close() {
 	s.cancel()
+	if s.notifier != nil {
+		s.notifier.Close()
+	}
 	s.hub.disconnect("")
 	s.mu.Lock()
 	if s.bindCancel != nil {
@@ -150,7 +165,9 @@ func (s *Server) routes() http.Handler {
 	private.HandleFunc("GET /api/logs", s.logs)
 	private.HandleFunc("GET /api/logs/export", s.logs)
 	s.registerTelegram(private)
+	s.registerNotifications(private)
 	s.registerQueue(queue)
+	s.registerQuickDownload(queue)
 	private.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
@@ -160,7 +177,7 @@ func (s *Server) routes() http.Handler {
 	root.Handle("/api", s.auth.Require(http.NotFoundHandler()))
 	root.Handle("/ws", s.auth.Require(http.HandlerFunc(s.socket)))
 	root.HandleFunc("/", s.spa)
-	inner := auth.CSRF(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	csrfProtected := auth.CSRF(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" && r.Method != "HEAD" {
 			rec := &writeResult{ResponseWriter: w, status: 200}
 			w = rec
@@ -185,6 +202,19 @@ func (s *Server) routes() http.Handler {
 		}
 		root.ServeHTTP(w, r)
 	}))
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/quick-download/webhook" {
+			rec := &writeResult{ResponseWriter: w, status: 200}
+			s.quickDownloadWebhook(rec, r)
+			if rec.status >= 400 {
+				s.audit("POST /api/quick-download/webhook", fmt.Errorf("请求失败，HTTP %d", rec.status))
+			} else {
+				s.audit("POST /api/quick-download/webhook", nil)
+			}
+			return
+		}
+		csrfProtected.ServeHTTP(w, r)
+	})
 	prefix := s.cfg.GatewayPrefix
 	if prefix == "" {
 		return inner

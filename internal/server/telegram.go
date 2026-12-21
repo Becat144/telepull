@@ -2,10 +2,13 @@ package server
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine/tdl"
@@ -13,12 +16,88 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
+const profileSettingKey = "telegram_profile_json"
+
+type storedProfile struct {
+	UserID        int64  `json:"user_id"`
+	DisplayName   string `json:"display_name"`
+	Username      string `json:"username"`
+	ManualPremium *bool  `json:"manual_premium,omitempty"`
+	AutoPremium   *bool  `json:"auto_premium,omitempty"`
+	PrimaryDC     int    `json:"primary_dc"`
+	UpdatedAt     int64  `json:"updated_at"`
+}
+
+func dcRegionHint(dc int) string {
+	switch dc {
+	case 1, 3:
+		return "DC" + strconv.Itoa(dc) + " · 美洲（推荐美国东海岸节点）"
+	case 2, 4:
+		return "DC" + strconv.Itoa(dc) + " · 欧洲（推荐荷兰/欧洲节点）"
+	case 5:
+		return "DC5 · 亚太（推荐新加坡节点，亚洲延迟最低）"
+	default:
+		return "待识别（下载首个视频后自动识别媒体所在数据中心）"
+	}
+}
+
+func (s *Server) readStoredProfile(boundID int64) storedProfile {
+	row, err := s.db.Setting(profileSettingKey)
+	if err != nil || row.Value == "" {
+		return storedProfile{UserID: boundID}
+	}
+	var p storedProfile
+	if json.Unmarshal([]byte(row.Value), &p) != nil || (boundID > 0 && p.UserID != 0 && p.UserID != boundID) {
+		return storedProfile{UserID: boundID}
+	}
+	if p.UserID == 0 {
+		p.UserID = boundID
+	}
+	return p
+}
+
+func (s *Server) writeStoredProfile(ctx context.Context, p storedProfile) error {
+	p.UpdatedAt = time.Now().Unix()
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return s.db.Write(ctx, func(tx *store.Tx) error {
+		return tx.SaveSetting(store.Setting{Key: profileSettingKey, Value: string(b)})
+	})
+}
+
+func (s *Server) recordAccountProbe(info engine.AccountInfo) {
+	if info.UserID <= 0 {
+		return
+	}
+	p := s.readStoredProfile(info.UserID)
+	p.UserID = info.UserID
+	if info.DisplayName != "" {
+		p.DisplayName = info.DisplayName
+	}
+	if info.Username != "" {
+		p.Username = info.Username
+	}
+	if info.IsPremium != nil {
+		p.AutoPremium = info.IsPremium
+	}
+	if info.PrimaryDC >= 1 && info.PrimaryDC <= 5 {
+		p.PrimaryDC = info.PrimaryDC
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+	defer cancel()
+	_ = s.writeStoredProfile(ctx, p)
+}
+
 func (s *Server) registerTelegram(m *http.ServeMux) {
 	m.HandleFunc("GET /api/telegram/status", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		respond(w, s.telegramStatus(), nil)
 	})
+	m.HandleFunc("POST /api/telegram/profile/refresh", s.refreshProfile)
+	m.HandleFunc("PUT /api/telegram/profile/premium", s.updatePremiumProfile)
 	m.HandleFunc("PUT /api/telegram/proxy", s.saveProxy)
 	m.HandleFunc("POST /api/telegram/proxy/test", s.testProxy)
 	m.HandleFunc("POST /api/telegram/proxy/speed", s.speedProxy)
@@ -36,6 +115,9 @@ func (s *Server) registerTelegram(m *http.ServeMux) {
 func (s *Server) telegramStatus() M {
 	row, _ := s.db.Setting("bound_telegram_user_id")
 	id, _ := strconv.ParseInt(row.Value, 10, 64)
+	if id == 0 && s.sessions != nil {
+		id = s.sessions.UserID()
+	}
 	proxy := ""
 	hasAuth := false
 	if s.proxy != "" {
@@ -45,7 +127,70 @@ func (s *Server) telegramStatus() M {
 			proxy = u.String()
 		}
 	}
-	return M{"online": s.sessions != nil, "bound_telegram_user_id": id, "dual_session": s.dual, "download_online": s.downloadOnline, "error": s.sessionError, "proxy_url": proxy, "proxy_has_auth": hasAuth}
+	prof := s.readStoredProfile(id)
+	if s.sessions != nil {
+		acc := s.sessions.Account()
+		if prof.DisplayName == "" && acc.DisplayName != "" {
+			prof.DisplayName = acc.DisplayName
+		}
+		if prof.Username == "" && acc.Username != "" {
+			prof.Username = acc.Username
+		}
+		if acc.IsPremium != nil {
+			prof.AutoPremium = acc.IsPremium
+		}
+		if prof.PrimaryDC == 0 && acc.PrimaryDC > 0 {
+			prof.PrimaryDC = acc.PrimaryDC
+		}
+	}
+	now := time.Now()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
+	stats, _ := s.db.AccountTrafficStats(id, todayStart)
+	dc := stats.PrimaryDC
+	if dc == 0 {
+		dc = prof.PrimaryDC
+	}
+	isPremium := false
+	premiumSource := "unknown"
+	if prof.AutoPremium != nil {
+		isPremium = *prof.AutoPremium
+		premiumSource = "auto"
+	} else if prof.ManualPremium != nil {
+		isPremium = *prof.ManualPremium
+		premiumSource = "manual"
+	}
+	var floodUntil int64
+	if s.sessions != nil {
+		if u := s.sessions.BackoffUntil(); u.After(now) {
+			floodUntil = u.Unix()
+		}
+	}
+	return M{
+		"online":                 s.sessions != nil,
+		"bound_telegram_user_id": id,
+		"dual_session":           s.dual,
+		"download_online":        s.downloadOnline,
+		"error":                  s.sessionError,
+		"proxy_url":              proxy,
+		"proxy_has_auth":         hasAuth,
+		"profile": M{
+			"display_name":   prof.DisplayName,
+			"username":       prof.Username,
+			"is_premium":     isPremium,
+			"premium_source": premiumSource,
+			"primary_dc":     dc,
+			"dc_region":      dcRegionHint(dc),
+			"last_rpc_at":    s.lastRPCAt.Load(),
+		},
+		"stats": M{
+			"today_files":   stats.TodayFiles,
+			"today_bytes":   stats.TodayBytes,
+			"total_files":   stats.TotalFiles,
+			"total_bytes":   stats.TotalBytes,
+			"dialogs_count": stats.DialogsCount,
+			"flood_until":   floodUntil,
+		},
+	}
 }
 
 type proxyRequest struct {
@@ -246,42 +391,139 @@ func (s *Server) changeSession(w http.ResponseWriter, r *http.Request) {
 	respond(w, s.telegramStatus(), e)
 }
 
+func (s *Server) refreshDialogsAndProfile(ctx context.Context, ss *engine.Sessions) error {
+	var selfDialog *store.Dialog
+	err := ss.Control(ctx, engine.Interactive, func(ctx context.Context, api engine.TelegramEngine, ns string) error {
+		ds, e := api.ListDialogs(ctx, ns)
+		if e != nil {
+			return e
+		}
+		s.lastRPCAt.Store(time.Now().Unix())
+		return s.db.Write(ctx, func(tx *store.Tx) error {
+			old, e := tx.Dialogs()
+			if e != nil {
+				return e
+			}
+			for _, d := range old {
+				if e = tx.DeleteDialog(d.PeerKey); e != nil {
+					return e
+				}
+			}
+			for _, d := range ds {
+				if d.PeerType == "user" && d.RawPeerID == ss.UserID() {
+					copySelf := d
+					selfDialog = &copySelf
+					continue
+				}
+				if e = tx.SaveDialog(d); e != nil {
+					return e
+				}
+			}
+			return tx.SaveDialog(savedDialog(ss.UserID()))
+		})
+	})
+	if err == nil && selfDialog != nil {
+		p := s.readStoredProfile(ss.UserID())
+		p.UserID = ss.UserID()
+		if selfDialog.Title != "" {
+			p.DisplayName = selfDialog.Title
+		}
+		p.Username = selfDialog.Username
+		_ = s.writeStoredProfile(ctx, p)
+	}
+	return err
+}
+
+func (s *Server) refreshProfile(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	ss := s.sessions
+	s.mu.RUnlock()
+	if ss == nil {
+		fail(w, 409, engine.ErrOffline)
+		return
+	}
+	if err := s.refreshDialogsAndProfile(r.Context(), ss); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	respond(w, s.telegramStatus(), nil)
+}
+
+func (s *Server) updatePremiumProfile(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IsPremium *bool  `json:"is_premium"`
+		Preset    string `json:"preset"`
+	}
+	if err := decode(r, &req); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row, _ := s.db.Setting("bound_telegram_user_id")
+	id, _ := strconv.ParseInt(row.Value, 10, 64)
+	if id == 0 && s.sessions != nil {
+		id = s.sessions.UserID()
+	}
+	p := s.readStoredProfile(id)
+	if req.IsPremium != nil {
+		val := *req.IsPremium
+		p.ManualPremium = &val
+		if err := s.writeStoredProfile(r.Context(), p); err != nil {
+			fail(w, 500, err)
+			return
+		}
+	}
+	if req.Preset != "" {
+		var limit, threads int
+		switch req.Preset {
+		case "steady":
+			limit, threads = 2, 4
+		case "balanced":
+			limit, threads = 2, 8
+		case "premium":
+			limit, threads = 4, 12
+		default:
+			fail(w, 400, errors.New("性能档位无效，仅支持 steady、balanced 或 premium"))
+			return
+		}
+		next := s.settings
+		next.Limit, next.Threads = limit, threads
+		b, err := json.Marshal(next)
+		if err == nil {
+			err = s.db.Write(r.Context(), func(tx *store.Tx) error {
+				return tx.SaveSetting(store.Setting{Key: "web_settings", Value: string(b)})
+			})
+		}
+		if err != nil {
+			fail(w, 500, err)
+			return
+		}
+		s.settings = next
+		if s.sessions != nil {
+			s.reloadDL = true
+		} else if s.dl != nil {
+			s.dl = s.newDownloader()
+		}
+	}
+	if _, err := s.db.Setting("bound_telegram_user_id"); errors.Is(err, sql.ErrNoRows) && id == 0 {
+		// 未绑定账号时仍然允许预设保存
+	}
+	respond(w, M{"telegram": s.telegramStatus(), "limit": s.settings.Limit, "threads": s.settings.Threads}, nil)
+}
+
 func (s *Server) dialogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "POST" {
 		s.mu.RLock()
-		defer s.mu.RUnlock()
 		ss := s.sessions
+		s.mu.RUnlock()
 		if ss == nil {
 			fail(w, 409, engine.ErrOffline)
 			return
 		}
-		e := ss.Control(r.Context(), engine.Interactive, func(ctx context.Context, api engine.TelegramEngine, ns string) error {
-			ds, e := api.ListDialogs(ctx, ns)
-			if e != nil {
-				return e
-			}
-			return s.db.Write(ctx, func(tx *store.Tx) error {
-				old, e := tx.Dialogs()
-				if e != nil {
-					return e
-				}
-				for _, d := range old {
-					if e = tx.DeleteDialog(d.PeerKey); e != nil {
-						return e
-					}
-				}
-				for _, d := range ds {
-					if d.PeerType == "user" && d.RawPeerID == ss.UserID() {
-						continue
-					}
-					if e = tx.SaveDialog(d); e != nil {
-						return e
-					}
-				}
-				return tx.SaveDialog(savedDialog(ss.UserID()))
-			})
-		})
-		if e != nil {
+		if e := s.refreshDialogsAndProfile(r.Context(), ss); e != nil {
 			fail(w, 400, e)
 			return
 		}

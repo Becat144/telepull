@@ -10,8 +10,12 @@ import (
 )
 
 type AccountInfo struct {
-	UserID int64
-	Online bool
+	UserID      int64
+	Online      bool
+	DisplayName string
+	Username    string
+	IsPremium   *bool
+	PrimaryDC   int
 }
 
 type LoginEvent struct{ Kind, Data string }

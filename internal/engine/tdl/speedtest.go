@@ -105,6 +105,23 @@ func dialViaProxy(ctx context.Context, rawProxy, targetAddr string) (net.Conn, b
 	return out, true, nil
 }
 
+// NewProxyHTTPClient 返回走指定 SOCKS5/HTTP/HTTPS 代理或直连的 HTTP 客户端。
+func NewProxyHTTPClient(rawProxy string, timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+				conn, _, err := dialViaProxy(ctx, rawProxy, addr)
+				return conn, err
+			},
+		},
+	}
+}
+
 func socksConnectTarget(c net.Conn, user *url.Userinfo, targetAddr string) (bool, error) {
 	host, portStr, err := net.SplitHostPort(targetAddr)
 	if err != nil {

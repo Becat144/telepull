@@ -173,6 +173,22 @@ CREATE INDEX idx_active_file_uid ON download_tasks(account_id,tg_file_unique_id)
 CREATE INDEX idx_downloaded_uid ON downloaded_index(account_id,tg_file_unique_id);
 `, `
 ALTER TABLE sources ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+`, `
+ALTER TABLE sources ADD COLUMN routing_rules_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE sources ADD COLUMN context_tag_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE sources ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE download_tasks ADD COLUMN redownload_strategy TEXT NOT NULL DEFAULT '';
+ALTER TABLE download_tasks ADD COLUMN replaces_task_id INTEGER;
+ALTER TABLE download_tasks ADD COLUMN matched_rule_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE download_tasks ADD COLUMN matched_tags_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE download_tasks ADD COLUMN resolved_target_dir TEXT NOT NULL DEFAULT '';
+ALTER TABLE download_tasks ADD COLUMN resolved_media_mode TEXT NOT NULL DEFAULT '';
+ALTER TABLE download_tasks ADD COLUMN resolved_category TEXT NOT NULL DEFAULT '';
+ALTER TABLE download_tasks ADD COLUMN resolved_template TEXT NOT NULL DEFAULT '';
+ALTER TABLE download_tasks ADD COLUMN nfo_genres_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE download_tasks ADD COLUMN extra_tags_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE download_tasks ADD COLUMN stall_retry_count INTEGER NOT NULL DEFAULT 0;
 `}
 
 func (s *Store) Migrate() error {

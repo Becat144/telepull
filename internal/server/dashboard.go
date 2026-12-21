@@ -55,14 +55,29 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	for _, a := range sources {
 		items = append(items, M{"id": a.ID, "title": a.Title, "enabled": a.Enabled, "auto_watch": a.AutoWatch, "poll_interval_sec": a.PollIntervalSec, "last_polled_at": a.LastPolledAt, "actual_poll_lag_sec": s.poller.ActualPollLagSec(a.ID)})
 	}
+	allSources, _ := s.db.AllSources()
+	sourceTitles := make(map[int64]string, len(allSources))
+	for _, a := range allSources {
+		sourceTitles[a.ID] = a.Title
+	}
 	var flood int64
 	if s.sessions != nil {
 		if until := s.sessions.BackoffUntil(); until.After(time.Now()) {
 			flood = until.Unix()
 		}
 	}
+	pausing := false
+	if s.dl != nil {
+		pausing = s.dl.PausingAfterCurrent()
+	}
 	paused, e := s.db.DiskPaused()
-	respond(w, M{"version": Version, "engine_mode": s.api.Mode(), "engine_ready": s.version != "", "tdl_version": s.version, "ffmpeg_version": s.ffmpeg, "telegram": s.telegramStatus(), "counts": counts, "speed_bps": s.speed.Load(), "volumes": s.volumes(), "recent": recent, "sources": items, "flood_until": flood, "disk_paused": paused}, e)
+	respond(w, M{
+		"version": Version, "engine_mode": s.api.Mode(), "engine_ready": s.version != "",
+		"tdl_version": s.version, "ffmpeg_version": s.ffmpeg, "telegram": s.telegramStatus(),
+		"counts": counts, "speed_bps": s.speed.Load(), "volumes": s.volumes(), "recent": recent,
+		"sources": items, "source_titles": sourceTitles, "flood_until": flood, "disk_paused": paused,
+		"download_paused": s.paused.Load(), "download_pausing": pausing, "download_resume_at": s.resumeAt.Load(),
+	}, e)
 }
 
 func (s *Server) logs(w http.ResponseWriter, r *http.Request) {

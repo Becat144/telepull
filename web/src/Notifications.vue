@@ -1,0 +1,175 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { Bell, Film, Send } from 'lucide-vue-next'
+import { api, post, run } from './api'
+import type { NotificationConfig } from './models'
+
+const form = ref<NotificationConfig>()
+const keepSecrets = ref(true)
+const busy = ref(false)
+const testing = ref(false)
+
+const eventOptions = [
+  ['completed', '下载入库完成汇总'],
+  ['failed', '任务最终失败告警'],
+  ['disk_low', '磁盘空间不足暂停告警'],
+  ['auth_expired', 'Telegram 账号离线告警'],
+  ['flood_wait', 'Telegram 接口限流告警'],
+] as const
+
+onMounted(() => run(async () => {
+  form.value = await api<NotificationConfig>('notifications')
+}))
+
+function toggleEvent(ev: string, checked: boolean) {
+  if (!form.value) return
+  const cur = new Set(form.value.events || [])
+  if (checked) cur.add(ev)
+  else cur.delete(ev)
+  form.value.events = [...cur]
+}
+
+async function save() {
+  if (!form.value || busy.value) return
+  busy.value = true
+  await run(async () => {
+    form.value = await api<NotificationConfig>('notifications', 'PUT', {
+      config: form.value,
+      keep_secrets: keepSecrets.value,
+    })
+    keepSecrets.value = true
+  }, '通知与媒体库联动设置已保存')
+  busy.value = false
+}
+
+async function testSend() {
+  if (!form.value || testing.value || busy.value) return
+  testing.value = true
+  await run(async () => {
+    await post('notifications/test', {
+      config: form.value,
+      keep_secrets: keepSecrets.value,
+    })
+  }, '测试推送已发出，请查收目标渠道')
+  testing.value = false
+}
+</script>
+<template>
+  <form v-if="form" class="settings-grid" @submit.prevent="save">
+    <section class="panel stack">
+      <div class="row split">
+        <h2 class="heading-with-icon"><Bell />消息推送与异常告警</h2>
+        <label class="check">
+          <input v-model="form.enabled" type="checkbox">
+          启用消息通知
+        </label>
+      </div>
+      <small>NAS 7×24 后台运行时，主动汇总入库通知并在磁盘满、会话掉线或触发限流时第一时间提醒。</small>
+
+      <label>入库完成汇总窗口（秒，填 0 为每完成一个立即推送）
+        <input v-model.number="form.batch_window_sec" type="number" min="0" max="3600" required>
+      </label>
+
+      <div class="stack tight">
+        <strong>订阅通知事件</strong>
+        <div class="row" style="gap:14px;flex-wrap:wrap">
+          <label v-for="[key, label] in eventOptions" :key="key" class="check">
+            <input
+              type="checkbox"
+              :checked="form.events?.includes(key)"
+              @change="toggleEvent(key, ($event.target as HTMLInputElement).checked)"
+            >
+            {{ label }}
+          </label>
+        </div>
+      </div>
+
+      <div class="rule-card stack tight">
+        <label class="check">
+          <input v-model="form.telegram_enabled" type="checkbox">
+          <strong>Telegram Bot 推送</strong>
+        </label>
+        <template v-if="form.telegram_enabled">
+          <div class="grid2">
+            <label>Bot Token
+              <input
+                v-model.trim="form.telegram_bot_token"
+                type="password"
+                autocomplete="off"
+                :placeholder="form.telegram_has_token && keepSecrets ? '已加密保存（留空保持不变）' : '123456:ABC-DEF...'"
+              >
+            </label>
+            <label>接收方 Chat ID
+              <input v-model.trim="form.telegram_chat_id" placeholder="个人数字 ID 或群组 -100..." required>
+            </label>
+          </div>
+          <label class="check">
+            <input v-model="form.telegram_use_proxy" type="checkbox">
+            复用当前「网络与代理」设置访问 Telegram Bot 接口
+          </label>
+        </template>
+      </div>
+
+      <div class="rule-card stack tight">
+        <label class="check">
+          <input v-model="form.webhook_enabled" type="checkbox">
+          <strong>Webhook 推送（飞书 / 企业微信 / Bark / 自定义）</strong>
+        </label>
+        <template v-if="form.webhook_enabled">
+          <div class="grid2">
+            <label>通道格式
+              <select v-model="form.webhook_provider">
+                <option value="feishu">飞书群机器人</option>
+                <option value="wecom">企业微信群机器人</option>
+                <option value="bark">iOS Bark 推送</option>
+                <option value="generic">通用 JSON POST</option>
+              </select>
+            </label>
+            <label>Webhook URL
+              <input
+                v-model.trim="form.webhook_url"
+                type="password"
+                autocomplete="off"
+                :placeholder="form.webhook_has_url && keepSecrets ? '已加密保存（留空保持不变）' : 'https://...'"
+              >
+            </label>
+          </div>
+        </template>
+      </div>
+    </section>
+
+    <section class="panel stack">
+      <h2 class="heading-with-icon"><Film />飞牛影视与媒体库刷新联动</h2>
+      <small>每次批次入库完成后自动发送 POST 回调，可用于触发 Emby / Jellyfin / 自定义脚本立即扫描新入库影片。</small>
+
+      <div class="rule-card stack tight">
+        <label class="check">
+          <input v-model="form.media_refresh_enabled" type="checkbox">
+          <strong>启用入库后媒体库刷新 Webhook</strong>
+        </label>
+        <label v-if="form.media_refresh_enabled">回调地址（POST JSON 携带新入库路径列表）
+          <input
+            v-model.trim="form.media_refresh_url"
+            type="password"
+            autocomplete="off"
+            :placeholder="form.media_refresh_has_url && keepSecrets ? '已加密保存（留空保持不变）' : 'http://127.0.0.1:8096/Library/Refresh?api_key=...'"
+          >
+        </label>
+      </div>
+
+      <label v-if="form.telegram_has_token || form.webhook_has_url || form.media_refresh_has_url" class="check">
+        <input v-model="keepSecrets" type="checkbox">
+        保留未重新填写的已加密密钥与回调地址
+      </label>
+
+      <div class="row split" style="margin-top:auto">
+        <button type="button" :disabled="busy || testing" @click="testSend">
+          <Send />{{ testing ? '测试发送中…' : '发送测试通知' }}
+        </button>
+        <button class="primary" :disabled="busy || testing">
+          {{ busy ? '保存中…' : '保存通知与联动设置' }}
+        </button>
+      </div>
+    </section>
+  </form>
+</template>

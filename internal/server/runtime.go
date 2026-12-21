@@ -12,8 +12,10 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/downloader"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/media"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/notify"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/poller"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/ruleengine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/scanner"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
@@ -25,17 +27,29 @@ func (s *Server) configure(group *engine.Sessions) {
 }
 
 func (s *Server) configureSync() {
+	globalRouting := s.effectiveGlobalRouting()
 	s.poller = poller.New(s.db, s.sessions)
 	s.poller.Rule = s.settings.Rule
+	s.poller.GlobalRouting = globalRouting
+	s.poller.AllowedRoots = s.cfg.AllowedRoots
 	ss := s.sessions
 	s.poller.OnError = func(id int64, e error) { s.workerError(ss, fmt.Sprintf("poll:%d", id), e) }
 	s.scanner = scanner.New(s.db, s.sessions)
 	s.scanner.Rule = s.settings.Rule
+	s.scanner.GlobalRouting = globalRouting
+	s.scanner.AllowedRoots = s.cfg.AllowedRoots
 }
 
 func (s *Server) workerError(group *engine.Sessions, category string, err error) {
 	s.audit(category, err)
+	var flood *engine.FloodWaitError
+	if errors.As(err, &flood) && s.notifier != nil {
+		s.notifier.NotifyAlert("flood_wait", "TG 视频下载器 · 触发 Telegram 限流", fmt.Sprintf("接口请求触发限流，系统已自动退避 %s 后继续。", flood.Wait), 30*time.Minute)
+	}
 	if errors.Is(err, engine.ErrOffline) || errors.Is(err, engine.ErrAccountMismatch) {
+		if s.notifier != nil {
+			s.notifier.NotifyAlert("auth_expired", "TG 视频下载器 · Telegram 会话已离线", err.Error(), 60*time.Minute)
+		}
 		select {
 		case s.recheck <- group:
 		default:
@@ -64,8 +78,35 @@ func (s *Server) newDownloader() *downloader.Downloader {
 	d := downloader.New(s.db, s.sessions, s.cfg.PkgVar, s.cfg.AllowedRoots)
 	d.Assets = media.New(s.db, s.settings.FFmpegPath)
 	d.Categories = s.settings.Categories
+	d.GlobalRouting = s.effectiveGlobalRouting()
 	d.Limit, d.Threads, d.Reserve = s.settings.Limit, s.settings.Threads, s.settings.MinFreeMB<<20
+	if s.settings.StallTimeoutSec >= 0 {
+		d.StallTimeout = time.Duration(s.settings.StallTimeoutSec) * time.Second
+	}
+	if s.settings.LargeFileMB >= 0 {
+		d.LargeFileBytes = s.settings.LargeFileMB << 20
+	}
 	d.OnError = func(e error) { s.audit("download", e) }
+	d.OnTaskCompleted = func(a store.Task, src store.Source) {
+		s.lastRPCAt.Store(time.Now().Unix())
+		if s.notifier != nil {
+			raw := ruleengine.RawMessage{MsgID: a.MsgID, Caption: a.Caption, FileName: a.FileName}
+			s.notifier.NotifyCompleted(notify.CompletedItem{
+				Title:     raw.DisplayTitle(),
+				Channel:   src.Title,
+				Category:  a.ResolvedCategory,
+				FinalPath: a.FinalPath,
+				Size:      a.FileSize,
+			})
+		}
+	}
+	d.OnTaskFailed = func(a store.Task, reason string) {
+		if s.notifier != nil {
+			raw := ruleengine.RawMessage{MsgID: a.MsgID, Caption: a.Caption, FileName: a.FileName}
+			s.notifier.NotifyAlert("failed", "TG 视频下载器 · 下载任务失败", fmt.Sprintf("任务 #%d (%s) 最终失败：%s", a.ID, raw.DisplayTitle(), reason), 0)
+		}
+	}
+	d.SetPaused(s.paused.Load(), !s.pauseGraceful.Load())
 	return d
 }
 
@@ -166,6 +207,8 @@ func (s *Server) applyBound(group *engine.Sessions, e error, dlOnline bool) erro
 	if group == nil {
 		return e
 	}
+	s.lastRPCAt.Store(time.Now().Unix())
+	s.recordAccountProbe(group.Account())
 	// 确保首次启动和未手动刷新缓存时也能直接选择收藏夹。
 	saved := savedDialog(group.UserID())
 	if err := s.db.Write(s.ctx, func(tx *store.Tx) error { return tx.SaveDialog(saved) }); err != nil {
@@ -204,6 +247,13 @@ func (s *Server) downloadLoop(ctx context.Context) {
 		}
 		d := s.dl
 		s.mu.Unlock()
+		if s.paused.Load() {
+			if resumeTS := s.resumeAt.Load(); resumeTS > 0 && time.Now().Unix() >= resumeTS {
+				_ = s.setDownloadPaused(ctx, false, false, 0)
+			} else {
+				continue
+			}
+		}
 		if time.Now().After(check) {
 			if e := d.ResumeAvailable(ctx); e != nil {
 				s.audit("storage", e)

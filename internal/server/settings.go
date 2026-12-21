@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,16 +22,28 @@ import (
 )
 
 type Settings struct {
-	Limit          int                       `json:"limit"`
-	Threads        int                       `json:"threads"`
-	DefaultTarget  string                    `json:"default_target"`
-	MediaMode      string                    `json:"media_mode"`
-	NamingTemplate string                    `json:"naming_template"`
-	Rule           ruleengine.Rule           `json:"rule"`
-	Categories     ruleengine.CategoryConfig `json:"categories"`
-	MinFreeMB      uint64                    `json:"min_free_mb"`
-	FFmpegPath     string                    `json:"ffmpeg_path"`
-	FrameAncestors []string                  `json:"frame_ancestors"`
+	Limit           int                       `json:"limit"`
+	Threads         int                       `json:"threads"`
+	DefaultTarget   string                    `json:"default_target"`
+	MediaMode       string                    `json:"media_mode"`
+	NamingTemplate  string                    `json:"naming_template"`
+	Rule            ruleengine.Rule           `json:"rule"`
+	Categories      ruleengine.CategoryConfig `json:"categories"`
+	Routing         ruleengine.RoutingConfig  `json:"routing"`
+	MinFreeMB       uint64                    `json:"min_free_mb"`
+	StallTimeoutSec int                       `json:"stall_timeout_sec"`
+	LargeFileMB     int64                     `json:"large_file_mb"`
+	FFmpegPath      string                    `json:"ffmpeg_path"`
+	FrameAncestors  []string                  `json:"frame_ancestors"`
+}
+
+func (s *Server) effectiveGlobalRouting() ruleengine.RoutingConfig {
+	r := s.settings.Routing.Normalize()
+	if len(r.Rules) == 0 && r.FallbackMode == "none" && len(r.ExcludeTags) == 0 && r.TagIngestMode == "all" && s.settings.Categories.Enabled {
+		return ruleengine.RoutingFromCategories(s.settings.Categories)
+	}
+	r.RoutingMode = "custom_only"
+	return r
 }
 
 func SaveProxy(ctx context.Context, db *store.Store, key []byte, raw string) error {
@@ -61,8 +74,20 @@ func (s *Server) frameHandler(v Settings) (http.Handler, error) {
 }
 
 func (s *Server) loadSettings() error {
-	s.settings = Settings{Limit: 2, Threads: 4, Rule: ruleengine.DefaultRule(), Categories: ruleengine.DefaultCategoryConfig(), DefaultTarget: s.cfg.DefaultTarget, MediaMode: "tvshow", MinFreeMB: 2048, FrameAncestors: []string{}}
-	for _, key := range []string{"web_settings", "dual_session_enabled", "proxy_url"} {
+	s.settings = Settings{
+		Limit:           2,
+		Threads:         4,
+		Rule:            ruleengine.DefaultRule(),
+		Categories:      ruleengine.DefaultCategoryConfig(),
+		Routing:         ruleengine.DefaultRoutingConfig(),
+		DefaultTarget:   s.cfg.DefaultTarget,
+		MediaMode:       "tvshow",
+		MinFreeMB:       2048,
+		StallTimeoutSec: 90,
+		LargeFileMB:     300,
+		FrameAncestors:  []string{},
+	}
+	for _, key := range []string{"web_settings", "dual_session_enabled", "download_paused", "download_resume_at", "proxy_url"} {
 		row, e := s.db.Setting(key)
 		if errors.Is(e, sql.ErrNoRows) {
 			continue
@@ -76,8 +101,24 @@ func (s *Server) loadSettings() error {
 				return e
 			}
 			s.settings.Categories = s.settings.Categories.Normalize()
+			s.settings.Routing = s.settings.Routing.Normalize()
+			if len(s.settings.Routing.Rules) == 0 && s.settings.Routing.FallbackMode == "none" && s.settings.Categories.Enabled {
+				s.settings.Routing = ruleengine.RoutingFromCategories(s.settings.Categories)
+			}
+			if s.settings.StallTimeoutSec < 0 {
+				s.settings.StallTimeoutSec = 90
+			}
+			if s.settings.LargeFileMB < 0 {
+				s.settings.LargeFileMB = 300
+			}
 		case "dual_session_enabled":
 			s.dual = row.Value == "true"
+		case "download_paused":
+			s.paused.Store(row.Value == "true")
+		case "download_resume_at":
+			if ts, err := strconv.ParseInt(row.Value, 10, 64); err == nil && ts > 0 {
+				s.resumeAt.Store(ts)
+			}
 		case "proxy_url":
 			if !row.Encrypted {
 				return errors.New("禁止加载未加密的代理配置")
@@ -145,8 +186,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e)
 		return
 	}
-	if v.Limit < 1 || v.Limit > 32 || v.Threads < 1 || v.Threads > 64 || v.MinFreeMB > 1<<40 {
-		fail(w, 400, errors.New("并发应为 1–32，线程应为 1–64，磁盘预留值不能超出范围"))
+	if v.Limit < 1 || v.Limit > 32 || v.Threads < 1 || v.Threads > 64 || v.MinFreeMB > 1<<40 || v.StallTimeoutSec < 0 || v.StallTimeoutSec > 3600 || v.LargeFileMB < 0 || v.LargeFileMB > 102400 {
+		fail(w, 400, errors.New("并发应为 1–32，线程应为 1–64，超时与体积参数不能超出范围"))
 		return
 	}
 	if e := validateArchive(v.MediaMode, v.NamingTemplate, v.Rule); e != nil {
@@ -157,6 +198,25 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if e := v.Categories.Validate(); e != nil {
 		fail(w, 400, e)
 		return
+	}
+	v.Routing = v.Routing.Normalize()
+	v.Routing.RoutingMode = "custom_only"
+	if e := v.Routing.Validate(); e != nil {
+		fail(w, 400, e)
+		return
+	}
+	for i := range v.Routing.Rules {
+		if td := v.Routing.Rules[i].Target.TargetDir; td != "" {
+			real, err := config.ValidateAllowedPath(td, s.cfg.AllowedRoots)
+			if err == nil {
+				err = config.ProbeWritable(real, s.cfg.AllowedRoots)
+			}
+			if err != nil {
+				fail(w, 400, err)
+				return
+			}
+			v.Routing.Rules[i].Target.TargetDir = real
+		}
 	}
 	if v.DefaultTarget != "" {
 		p, e := config.ValidateAllowedPath(v.DefaultTarget, s.cfg.AllowedRoots)
@@ -208,7 +268,8 @@ func (s *Server) reorgArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.reorgMu.Unlock()
 	var req struct {
-		DryRun bool `json:"dry_run"`
+		DryRun   bool  `json:"dry_run"`
+		SourceID int64 `json:"source_id"`
 	}
 	if r.ContentLength != 0 {
 		if e := decode(r, &req); e != nil {
@@ -216,10 +277,15 @@ func (s *Server) reorgArchive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.SourceID < 0 {
+		fail(w, 400, errors.New("来源编号无效"))
+		return
+	}
 	s.mu.RLock()
-	cats := s.settings.Categories
+	routing := s.effectiveGlobalRouting()
+	roots := append([]string{}, s.cfg.AllowedRoots...)
 	s.mu.RUnlock()
-	res, err := media.Reorg(r.Context(), s.db, cats, req.DryRun, nil)
+	res, err := media.ReorgWithRouting(r.Context(), s.db, req.SourceID, routing, roots, req.DryRun, nil)
 	if err != nil {
 		fail(w, 500, err)
 		return

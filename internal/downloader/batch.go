@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -24,21 +25,71 @@ type Downloader struct {
 	Roots                      []string
 	Assets                     *media.Generator
 	Categories                 ruleengine.CategoryConfig
+	GlobalRouting              ruleengine.RoutingConfig
 	Limit, Threads, MaxRetries int
+	MaxStallRetries            int
+	LargeFileBytes             int64
 	Reserve                    uint64
 	CheckInterval              time.Duration
+	StallTimeout               time.Duration
 	Hooks                      Hooks
 	OnError                    func(error)
+	OnTaskCompleted            func(store.Task, store.Source)
+	OnTaskFailed               func(store.Task, string)
 	tmp                        string
 	rate                       float64
 	run                        sync.Mutex
 	mu                         sync.Mutex
+	paused                     atomic.Bool
+	gracefulPause              atomic.Bool
 	active                     int64
 	abort                      context.CancelFunc
 }
 
+func (d *Downloader) Paused() bool { return d.paused.Load() }
+
+func (d *Downloader) ActiveBatchID() int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.active
+}
+
+func (d *Downloader) PausingAfterCurrent() bool {
+	return d.paused.Load() && d.gracefulPause.Load() && d.ActiveBatchID() > 0
+}
+
+// SetPaused 控制全局下载调度启停；immediate 为 true 时立即中断当前下载批次，为 false 时允许当前在途批次自然完成。
+func (d *Downloader) SetPaused(paused, immediate bool) {
+	d.mu.Lock()
+	d.paused.Store(paused)
+	if !paused {
+		d.gracefulPause.Store(false)
+	} else {
+		d.gracefulPause.Store(!immediate)
+	}
+	if paused && immediate && d.abort != nil {
+		d.abort()
+	}
+	d.mu.Unlock()
+}
+
 func New(db *store.Store, s *engine.Sessions, pkgVar string, roots []string) *Downloader {
-	return &Downloader{DB: db, Sessions: s, Roots: roots, Assets: media.New(db, ""), tmp: filepath.Join(pkgVar, "tmp"), Limit: 2, Threads: 4, MaxRetries: 3, Reserve: 2 << 30, CheckInterval: 15 * time.Second, rate: 2 << 20}
+	return &Downloader{
+		DB:              db,
+		Sessions:        s,
+		Roots:           roots,
+		Assets:          media.New(db, ""),
+		tmp:             filepath.Join(pkgVar, "tmp"),
+		Limit:           2,
+		Threads:         4,
+		MaxRetries:      3,
+		MaxStallRetries: 2,
+		LargeFileBytes:  300 << 20,
+		Reserve:         2 << 30,
+		CheckInterval:   15 * time.Second,
+		StallTimeout:    90 * time.Second,
+		rate:            2 << 20,
+	}
 }
 
 func tempPath(dir string, a store.Task) string {
@@ -109,14 +160,14 @@ func (d *Downloader) selectItems(ctx context.Context) ([]engine.DownloadItem, er
 		if seen[raw] != "" && seen[raw] != a.PeerKey {
 			continue
 		}
-		if n := len(items); n > 0 && (n == limit || items[0].Task.AccountID != a.AccountID || (float64(required[source.ID])+float64(a.FileSize))/d.rate > 600) {
+		if n := len(items); n > 0 && (n == limit || items[0].Task.AccountID != a.AccountID || (d.LargeFileBytes > 0 && a.FileSize >= d.LargeFileBytes) || (float64(required[source.ID])+float64(a.FileSize))/d.rate > 600) {
 			break
 		}
 		s, e := d.DB.Source(a.SourceID)
 		if e != nil {
 			return nil, e
 		}
-		v, e := d.target(ctx, s)
+		v, e := d.taskTarget(ctx, a, s)
 		reason := ""
 		n := uint64(a.FileSize)
 		switch {
@@ -142,6 +193,9 @@ func (d *Downloader) selectItems(ctx context.Context) ([]engine.DownloadItem, er
 		}
 		seen[raw] = a.PeerKey
 		items = append(items, engine.DownloadItem{Task: a})
+		if d.LargeFileBytes > 0 && a.FileSize >= d.LargeFileBytes {
+			break
+		}
 	}
 	return items, nil
 }
@@ -204,16 +258,24 @@ func (d *Downloader) claim(ctx context.Context) (engine.DownloadBatchRequest, er
 }
 
 func (d *Downloader) interruptClaim(ctx context.Context, r engine.DownloadBatchRequest, cause error) error {
-	return d.DB.Write(ctx, func(tx *store.Tx) error {
-		b, e := tx.Batch(r.Items[0].Task.Fence().BatchID)
+	var b store.Batch
+	err := d.DB.Write(ctx, func(tx *store.Tx) error {
+		var e error
+		b, e = tx.Batch(r.Items[0].Task.Fence().BatchID)
 		if e != nil {
 			return e
 		}
 		b.Status = "abandoned"
+		if errors.Is(cause, context.Canceled) {
+			b.InterruptedReason = "paused"
+		}
 		for _, v := range r.Items {
-			if errors.Is(cause, syscall.ENOSPC) {
+			switch {
+			case errors.Is(cause, syscall.ENOSPC):
 				e = tx.Pause(v.Task.Fence(), "disk_low")
-			} else {
+			case errors.Is(cause, context.Canceled):
+				e = tx.RequeueInterrupted(v.Task.Fence())
+			default:
 				e = tx.Requeue(v.Task.Fence())
 			}
 			if e != nil && !errors.Is(e, store.ErrStale) {
@@ -222,4 +284,8 @@ func (d *Downloader) interruptClaim(ctx context.Context, r engine.DownloadBatchR
 		}
 		return tx.SaveBatch(&b)
 	})
+	if err == nil && b.BatchDir != "" {
+		_ = d.cleanBatch(b)
+	}
+	return err
 }

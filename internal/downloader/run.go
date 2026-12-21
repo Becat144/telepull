@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -44,7 +45,7 @@ func (d *Downloader) Start(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (d *Downloader) monitor(ctx context.Context, r engine.DownloadBatchRequest, cancel context.CancelFunc, reason *atomic.Int32, done chan struct{}) {
+func (d *Downloader) monitor(ctx context.Context, r engine.DownloadBatchRequest, cancel context.CancelFunc, reason *atomic.Int32, lastProgress *atomic.Int64, done chan struct{}) {
 	defer close(done)
 	paths := map[string]bool{r.Dir: true}
 	for _, v := range r.Items {
@@ -53,15 +54,24 @@ func (d *Downloader) monitor(ctx context.Context, r engine.DownloadBatchRequest,
 			cancel()
 			return
 		}
-		paths[a.TargetDir] = true
+		paths[v.Task.EffectiveTargetDir(a)] = true
 	}
-	tick := time.NewTicker(d.CheckInterval)
+	interval := d.CheckInterval
+	if d.StallTimeout > 0 && d.StallTimeout/2 > 0 && d.StallTimeout/2 < interval {
+		interval = max(20*time.Millisecond, d.StallTimeout/2)
+	}
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			if d.StallTimeout > 0 && lastProgress != nil && time.Since(time.Unix(0, lastProgress.Load())) >= d.StallTimeout {
+				reason.Store(3)
+				cancel()
+				return
+			}
 			for p := range paths {
 				v, e := d.volume(p)
 				if e != nil || !d.enough(v, 0) {
@@ -81,6 +91,9 @@ func (d *Downloader) monitor(ctx context.Context, r engine.DownloadBatchRequest,
 func (d *Downloader) RunOnce(ctx context.Context) error {
 	d.run.Lock()
 	defer d.run.Unlock()
+	if d.paused.Load() {
+		return nil
+	}
 	r, e := d.claim(ctx)
 	if e != nil || len(r.Items) == 0 {
 		return e
@@ -89,22 +102,36 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 	c, cancel := context.WithCancel(ctx)
 	defer cancel()
 	d.mu.Lock()
+	if d.paused.Load() && !d.gracefulPause.Load() {
+		d.mu.Unlock()
+		return d.interruptClaim(context.WithoutCancel(ctx), r, context.Canceled)
+	}
 	d.active = id
 	d.abort = cancel
 	d.mu.Unlock()
 	fences := make(map[int64]store.Fence)
+	prevBytes := make(map[int64]int64)
+	var progressMu sync.Mutex
+	var lastProgress atomic.Int64
+	lastProgress.Store(time.Now().UnixNano())
 	for _, v := range r.Items {
 		fences[v.Task.ID] = v.Task.Fence()
 	}
 	done := make(chan struct{})
 	var reason atomic.Int32
-	go d.monitor(c, r, cancel, &reason, done)
+	go d.monitor(c, r, cancel, &reason, &lastProgress, done)
 	start := time.Now()
 	res, runErr := d.Sessions.DownloadBatch(c, r, func(p engine.TaskProgress) {
 		f, ok := fences[p.TaskID]
 		if !ok || p.Bytes < 0 {
 			return
 		}
+		progressMu.Lock()
+		if p.Bytes > prevBytes[p.TaskID] {
+			prevBytes[p.TaskID] = p.Bytes
+			lastProgress.Store(time.Now().UnixNano())
+		}
+		progressMu.Unlock()
 		err := d.DB.Write(c, func(tx *store.Tx) error { return tx.Progress(f, p.Bytes) })
 		if err != nil && !errors.Is(err, store.ErrStale) && c.Err() == nil && d.OnError != nil {
 			d.OnError(err)
@@ -151,7 +178,9 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 			itemErr = e
 		}
 		cause := errors.Join(runErr, itemErr)
-		if reason.Load() == 2 {
+		if reason.Load() == 3 {
+			cause = errStalled
+		} else if reason.Load() == 2 {
 			cause = errUnavailable
 		} else if reason.Load() == 1 || errors.Is(cause, syscall.ENOSPC) {
 			cause = syscall.ENOSPC
@@ -172,7 +201,9 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 	if aborted || runErr != nil || result != nil {
 		b.Status = "interrupted"
 		b.InterruptedReason = "engine"
-		if reason.Load() == 2 {
+		if reason.Load() == 3 {
+			b.InterruptedReason = "stalled"
+		} else if reason.Load() == 2 {
 			b.InterruptedReason = "storage_unavailable"
 		} else if reason.Load() == 1 {
 			b.InterruptedReason = "disk_low"
@@ -186,6 +217,8 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 }
 
 func (d *Downloader) unfinished(ctx context.Context, a store.Task, cause error, aborted bool) error {
+	var failedFinal bool
+	var failReason string
 	e := d.DB.Write(ctx, func(tx *store.Tx) error {
 		current, e := tx.Task(a.ID)
 		if e != nil {
@@ -205,15 +238,41 @@ func (d *Downloader) unfinished(ctx context.Context, a store.Task, cause error, 
 			return tx.Pause(f, "auth_expired")
 		case errors.Is(cause, syscall.ENOSPC):
 			return tx.Pause(f, "disk_low")
+		case errors.Is(cause, errStalled):
+			maxStall := int64(d.MaxStallRetries)
+			if maxStall <= 0 {
+				maxStall = 2
+			}
+			requeued, err := tx.StallRequeue(f, maxStall)
+			if err != nil {
+				return err
+			}
+			if requeued {
+				_ = tx.Audit(store.AuditLog{Level: "warn", Category: "stall_watchdog", TaskID: &a.ID, Message: "下载传输长时间无响应，已自动重连"})
+				return nil
+			}
+			if a.RetryCount >= int64(d.MaxRetries) {
+				failedFinal = true
+				failReason = cause.Error()
+				return tx.Fail(f, "stalled", cause.Error())
+			}
+			return tx.Requeue(f)
 		case aborted || errors.As(cause, &flood):
 			return tx.RequeueInterrupted(f)
 		case a.RetryCount >= int64(d.MaxRetries):
+			failedFinal = true
+			failReason = cause.Error()
 			return tx.Fail(f, "download", cause.Error())
 		}
 		return tx.Requeue(f)
 	})
 	if e != nil && !errors.Is(e, store.ErrStale) {
 		return e
+	}
+	if failedFinal && d.OnTaskFailed != nil {
+		if latest, err := d.DB.Task(a.ID); err == nil {
+			d.OnTaskFailed(latest, failReason)
+		}
 	}
 	if errors.Is(cause, errUnavailable) {
 		return nil
@@ -222,6 +281,7 @@ func (d *Downloader) unfinished(ctx context.Context, a store.Task, cause error, 
 }
 
 var errUnavailable = errors.New("运行期间无法访问存储卷")
+var errStalled = errors.New("下载传输超时无响应")
 
 // ResumeAvailable 只处理系统空间及挂载暂停，用户与认证暂停必须由对应入口解除。
 func (d *Downloader) ResumeAvailable(ctx context.Context) error {
@@ -237,7 +297,7 @@ func (d *Downloader) ResumeAvailable(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
-		v, e := d.target(ctx, s)
+		v, e := d.taskTarget(ctx, a, s)
 		if e != nil {
 			continue
 		}
@@ -354,7 +414,7 @@ func (d *Downloader) RetryTask(ctx context.Context, id int64) error {
 	if e != nil {
 		return e
 	}
-	if _, e = d.target(ctx, s); e != nil {
+	if _, e = d.taskTarget(ctx, a, s); e != nil {
 		return e
 	}
 	reuse := false
@@ -379,4 +439,111 @@ func (d *Downloader) RetryTask(ctx context.Context, id int64) error {
 		return e
 	}
 	return d.recoverOne(ctx, a)
+}
+
+// RedownloadTask 支持对失败、已取消、已完成、已暂停或下载中的任务发起全新重新下载（默认保留已有文件）。
+func (d *Downloader) RedownloadTask(ctx context.Context, id int64) (int64, error) {
+	return d.RedownloadTaskWithStrategy(ctx, id, "keep_both")
+}
+
+// RedownloadTaskWithStrategy 支持在重新下载已完成任务时选择 overwrite（先校验新文件再原子替换旧文件）或 keep_both（保留原文件另存）。
+func (d *Downloader) RedownloadTaskWithStrategy(ctx context.Context, id int64, strategy string) (int64, error) {
+	if strategy == "" {
+		strategy = "keep_both"
+	}
+	if strategy != "keep_both" && strategy != "overwrite" {
+		return 0, errors.New("重新下载策略无效，仅支持 overwrite 或 keep_both")
+	}
+	a, e := d.DB.Task(id)
+	if e != nil {
+		return 0, e
+	}
+	switch a.Status {
+	case "moving":
+		return 0, errors.New("任务正在归档中，请等待完成后再操作")
+	case "pending":
+		return 0, errors.New("任务已在等待下载队列中")
+	case "downloading", "paused", "failed", "cancelled", "completed":
+	default:
+		return 0, store.ErrStale
+	}
+	s, e := d.DB.Source(a.SourceID)
+	if e != nil {
+		return 0, e
+	}
+	if s.Deleted {
+		return 0, errors.New("请先重新添加该订阅源")
+	}
+	if _, e = d.taskTarget(ctx, a, s); e != nil {
+		return 0, e
+	}
+	switch a.Status {
+	case "downloading", "paused":
+		if e = d.DB.Write(ctx, func(tx *store.Tx) error { return tx.ResetForRedownload(a.Fence()) }); e != nil {
+			return 0, e
+		}
+		if a.Status == "downloading" {
+			d.interrupt(a)
+			return a.ID, nil
+		}
+		if a.BatchID != nil || a.StagingPath != "" {
+			if e = d.cleanup(a); e != nil {
+				return a.ID, e
+			}
+		}
+		return a.ID, nil
+	case "failed", "cancelled":
+		var taskID int64
+		if e = d.DB.Write(ctx, func(tx *store.Tx) error {
+			var err error
+			taskID, err = tx.RequeueRedownload(a.ID)
+			return err
+		}); e != nil {
+			return 0, e
+		}
+		if a.BatchID != nil || a.StagingPath != "" {
+			if e = d.cleanup(a); e != nil {
+				return taskID, e
+			}
+		}
+		return taskID, nil
+	case "completed":
+		origID := a.ID
+		clone := store.Task{
+			AccountID:          a.AccountID,
+			SourceID:           a.SourceID,
+			PeerKey:            a.PeerKey,
+			MsgID:              a.MsgID,
+			GroupedID:          a.GroupedID,
+			PartIndex:          a.PartIndex,
+			PartTotal:          a.PartTotal,
+			TGFileUniqueID:     a.TGFileUniqueID,
+			FileName:           a.FileName,
+			FileSize:           a.FileSize,
+			DurationSec:        a.DurationSec,
+			Width:              a.Width,
+			Height:             a.Height,
+			MIMEType:           a.MIMEType,
+			Caption:            a.Caption,
+			MsgDate:            a.MsgDate,
+			TDLMsgJSON:         a.TDLMsgJSON,
+			Priority:           max(a.Priority, 1),
+			RedownloadStrategy: strategy,
+			MatchedRuleName:    a.MatchedRuleName,
+			MatchedTagsJSON:    a.MatchedTagsJSON,
+			ResolvedTargetDir:  a.ResolvedTargetDir,
+			ResolvedMediaMode:  a.ResolvedMediaMode,
+			ResolvedCategory:   a.ResolvedCategory,
+			ResolvedTemplate:   a.ResolvedTemplate,
+			NFOGenresJSON:      a.NFOGenresJSON,
+			ExtraTagsJSON:      a.ExtraTagsJSON,
+		}
+		if strategy == "overwrite" {
+			clone.ReplacesTaskID = &origID
+			clone.SeasonYear = a.SeasonYear
+			clone.EpisodeNum = a.EpisodeNum
+		}
+		return d.DB.EnqueueOrRetryTx(ctx, store.EnqueueRequest{Task: clone, ForceRedownload: true})
+	}
+	return 0, store.ErrStale
 }

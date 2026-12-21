@@ -13,20 +13,22 @@ import (
 )
 
 type Poller struct {
-	DB       *store.Store
-	Sessions *engine.Sessions
-	Rule     ruleengine.Rule
-	Now      func() time.Time
-	OnError  func(int64, error)
-	mu       sync.Mutex
-	lag      map[int64]int64
-	cancel   context.CancelFunc
-	done     chan struct{}
-	wake     chan struct{}
+	DB            *store.Store
+	Sessions      *engine.Sessions
+	Rule          ruleengine.Rule
+	GlobalRouting ruleengine.RoutingConfig
+	AllowedRoots  []string
+	Now           func() time.Time
+	OnError       func(int64, error)
+	mu            sync.Mutex
+	lag           map[int64]int64
+	cancel        context.CancelFunc
+	done          chan struct{}
+	wake          chan struct{}
 }
 
 func New(db *store.Store, s *engine.Sessions) *Poller {
-	return &Poller{DB: db, Sessions: s, Rule: ruleengine.DefaultRule(), Now: time.Now, lag: make(map[int64]int64), wake: make(chan struct{}, 1)}
+	return &Poller{DB: db, Sessions: s, Rule: ruleengine.DefaultRule(), GlobalRouting: ruleengine.DefaultRoutingConfig(), Now: time.Now, lag: make(map[int64]int64), wake: make(chan struct{}, 1)}
 }
 
 // ActualPollLagSec 在上次实际延迟和本轮已超时秒数中取较大值，下载阻塞时仍能看到延迟增长。
@@ -115,7 +117,7 @@ func (p *Poller) poll(ctx context.Context, id int64, k engine.Kind) error {
 		if e != nil {
 			return e
 		}
-		m := Merge{Source: cur, Rule: r}
+		m := Merge{Source: cur, Rule: r, GlobalRouting: p.GlobalRouting, AllowedRoots: p.AllowedRoots}
 		if e = m.Apply(tx, msgs, false, now); e != nil {
 			return e
 		}
@@ -205,7 +207,7 @@ func (p *Poller) Start(parent context.Context) {
 }
 
 func (p *Poller) flushExpired(ctx context.Context, a store.Source) error {
-	m := Merge{Source: a}
+	m := Merge{Source: a, GlobalRouting: p.GlobalRouting, AllowedRoots: p.AllowedRoots}
 	now := p.Now().Unix()
 	groups, e := p.DB.Groups(a.ID)
 	if e != nil {

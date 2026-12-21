@@ -60,3 +60,43 @@ func (r queries) Transfers() ([]Transfer, error) {
 func (r queries) DiskPaused() (int, error) {
 	return get[int](r, "SELECT count(*) FROM download_tasks WHERE status='paused' AND pause_reason IN ('storage_unavailable','disk_low')")
 }
+
+type AccountStats struct {
+	TodayFiles   int64 `json:"today_files"`
+	TodayBytes   int64 `json:"today_bytes"`
+	TotalFiles   int64 `json:"total_files"`
+	TotalBytes   int64 `json:"total_bytes"`
+	DialogsCount int   `json:"dialogs_count"`
+	PrimaryDC    int   `json:"primary_dc"`
+}
+
+func (r queries) AccountTrafficStats(accountID, todayStart int64) (AccountStats, error) {
+	var out AccountStats
+	var todayRow struct {
+		Files int64 `db:"files"`
+		Bytes int64 `db:"bytes"`
+	}
+	if accountID > 0 {
+		if err := r.q.Get(&todayRow, "SELECT count(*) AS files, coalesce(sum(file_size),0) AS bytes FROM download_tasks WHERE account_id=? AND status='completed' AND coalesce(completed_at,created_at)>=?", accountID, todayStart); err != nil {
+			return out, err
+		}
+		out.TodayFiles, out.TodayBytes = todayRow.Files, todayRow.Bytes
+		var totalRow struct {
+			Files int64 `db:"files"`
+			Bytes int64 `db:"bytes"`
+		}
+		if err := r.q.Get(&totalRow, "SELECT count(*) AS files, coalesce(sum(file_size),0) AS bytes FROM downloaded_index WHERE account_id=?", accountID); err != nil {
+			return out, err
+		}
+		out.TotalFiles, out.TotalBytes = totalRow.Files, totalRow.Bytes
+		var dcRow struct {
+			DC int `db:"dc"`
+		}
+		_ = r.q.Get(&dcRow, `SELECT CAST(substr(tg_file_unique_id,1,instr(tg_file_unique_id,':')-1) AS INTEGER) AS dc
+ FROM download_tasks WHERE account_id=? AND instr(tg_file_unique_id,':')>1
+ GROUP BY dc HAVING dc BETWEEN 1 AND 5 ORDER BY count(*) DESC LIMIT 1`, accountID)
+		out.PrimaryDC = dcRow.DC
+	}
+	out.DialogsCount, _ = get[int](r, "SELECT count(*) FROM tg_dialogs_cache")
+	return out, nil
+}

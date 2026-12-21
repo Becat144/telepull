@@ -142,6 +142,7 @@ type Sessions struct {
 	control, download *Scheduler
 	downloadNS        string
 	userID            int64
+	account           AccountInfo
 }
 
 func NewSessions(ctx context.Context, api TelegramEngine, dual bool) (*Sessions, error) {
@@ -164,6 +165,9 @@ func NewSessions(ctx context.Context, api TelegramEngine, dual bool) (*Sessions,
 				return ErrAccountMismatch
 			}
 			s.userID = a.UserID
+			if ns == "control" {
+				s.account = a
+			}
 			return nil
 		})
 		if err != nil {
@@ -180,6 +184,8 @@ func NewSessions(ctx context.Context, api TelegramEngine, dual bool) (*Sessions,
 func (s *Sessions) DownloadNamespace() string { return s.downloadNS }
 
 func (s *Sessions) UserID() int64 { return s.userID }
+
+func (s *Sessions) Account() AccountInfo { return s.account }
 
 func (s *Sessions) BackoffUntil() time.Time {
 	t := s.control.BackoffUntil()

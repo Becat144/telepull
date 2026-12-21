@@ -462,3 +462,155 @@ func TestDamagedStagingAndRetryGeneration(t *testing.T) {
 	must(t, f.ResumeTask(ctx, 1, "disk_low"))
 	f.completed(1)
 }
+
+func TestGlobalPauseAndResume(t *testing.T) {
+	f := setup(t, 3)
+	f.SetPaused(true, true)
+	must(t, f.RunOnce(ctx))
+	if f.task(1).Status != "pending" {
+		t.Fatalf("全局暂停期间不应启动任务: %+v", f.task(1))
+	}
+	f.SetPaused(false, false)
+	f.m.DownloadHook = func(c context.Context, _ string, r engine.DownloadBatchRequest, _ func(engine.TaskProgress)) (engine.DownloadBatchResult, error) {
+		must(t, os.WriteFile(r.Items[0].Path, bytes.Repeat([]byte{1}, 1024), 0600))
+		f.SetPaused(true, true)
+		if c.Err() == nil {
+			t.Fatal("全局立即暂停未中断下载批次")
+		}
+		return engine.DownloadBatchResult{CompletedTaskIDs: []int64{1}}, c.Err()
+	}
+	e := f.RunOnce(ctx)
+	if e != nil && !errors.Is(e, context.Canceled) {
+		t.Fatal(e)
+	}
+	f.completed(1)
+	for _, id := range []int64{2, 3} {
+		a := f.task(id)
+		if a.Status != "pending" || a.Priority < 1 || a.RetryCount != 0 {
+			t.Fatalf("中断任务应无惩罚回到队首等待: %+v", a)
+		}
+	}
+	// 保持暂停期间再次调用 RunOnce 不应继续下载
+	f.m.DownloadHook = nil
+	must(t, f.RunOnce(ctx))
+	if f.task(2).Status != "pending" {
+		t.Fatalf("暂停状态未维持: %+v", f.task(2))
+	}
+	// 恢复后应全部下载完成
+	f.SetPaused(false, false)
+	must(t, f.RunOnce(ctx))
+	f.completed(2)
+	f.completed(3)
+}
+
+func TestRedownloadAllStates(t *testing.T) {
+	f := setup(t, 4)
+	// 1) pending 任务拒绝重新下载
+	if _, e := f.RedownloadTask(ctx, 1); e == nil {
+		t.Fatal("等待中的任务不应重复触发重新下载")
+	}
+	// 2) failed 任务重下应清零重试次数并成功完成
+	must(t, f.DB.Write(ctx, func(tx *store.Tx) error {
+		b := store.Batch{Status: "running"}
+		if e := tx.SaveBatch(&b); e != nil {
+			return e
+		}
+		fn, e := tx.StartTask(1, b.ID)
+		if e != nil {
+			return e
+		}
+		return tx.Fail(fn, "download", "timeout")
+	}))
+	// 人为拉高 retry_count 模拟多次失败后重下
+	must(t, f.DB.Write(ctx, func(tx *store.Tx) error {
+		b := store.Batch{Status: "running"}
+		if e := tx.SaveBatch(&b); e != nil {
+			return e
+		}
+		fn, e := tx.StartTask(2, b.ID)
+		if e != nil {
+			return e
+		}
+		if e := tx.Requeue(fn); e != nil {
+			return e
+		}
+		fn, e = tx.StartTask(2, b.ID)
+		if e != nil {
+			return e
+		}
+		return tx.Fail(fn, "download", "context deadline exceeded")
+	}))
+	if f.task(2).RetryCount < 1 {
+		t.Fatal(f.task(2))
+	}
+	if _, e := f.RedownloadTask(ctx, 2); e != nil {
+		t.Fatal(e)
+	}
+	if a := f.task(2); a.Status != "pending" || a.RetryCount != 0 || a.Priority < 1 || a.ErrorMsg != "" {
+		t.Fatalf("失败任务重下状态异常: %+v", a)
+	}
+	// 3) cancelled 任务可重新下载
+	must(t, f.CancelTask(ctx, 3))
+	if _, e := f.RedownloadTask(ctx, 3); e != nil {
+		t.Fatal(e)
+	}
+	if a := f.task(3); a.Status != "pending" || a.RetryCount != 0 {
+		t.Fatalf("取消任务重下状态异常: %+v", a)
+	}
+	// 4) paused 任务可重新下载
+	must(t, f.PauseTask(ctx, 4, true))
+	if _, e := f.RedownloadTask(ctx, 4); e != nil {
+		t.Fatal(e)
+	}
+	if a := f.task(4); a.Status != "pending" || a.PauseReason != "none" {
+		t.Fatalf("暂停任务重下状态异常: %+v", a)
+	}
+	// 5) downloading 任务重下应递增代次并中断旧批次，隔离迟到事件
+	started := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	f.m.DownloadHook = func(c context.Context, _ string, r engine.DownloadBatchRequest, p func(engine.TaskProgress)) (engine.DownloadBatchResult, error) {
+		close(started)
+		<-release
+		p(engine.TaskProgress{TaskID: r.Items[0].Task.ID, Bytes: 500})
+		return engine.DownloadBatchResult{CompletedTaskIDs: []int64{r.Items[0].Task.ID}}, c.Err()
+	}
+	go func() { done <- f.RunOnce(ctx) }()
+	<-started
+	var activeID int64
+	for _, id := range []int64{1, 2, 3, 4} {
+		if f.task(id).Status == "downloading" {
+			activeID = id
+			break
+		}
+	}
+	if activeID == 0 {
+		t.Fatal("未找到下载中的任务")
+	}
+	oldAttempt := f.task(activeID).AttemptID
+	if _, e := f.RedownloadTask(ctx, activeID); e != nil {
+		t.Fatal(e)
+	}
+	close(release)
+	<-done
+	if a := f.task(activeID); a.Status != "pending" || a.AttemptID <= oldAttempt || a.DownloadedBytes != 0 {
+		t.Fatalf("下载中任务重下未隔离旧批次: %+v", a)
+	}
+	// 6) completed 任务重下应保留原任务并创建新 pending 任务，同时防重复
+	f.m.DownloadHook = nil
+	for i := 0; i < 4; i++ {
+		must(t, f.RunOnce(ctx))
+	}
+	orig := f.completed(2)
+	newID, e := f.RedownloadTask(ctx, orig.ID)
+	if e != nil || newID == orig.ID {
+		t.Fatalf("已完成任务重下失败: id=%d err=%v", newID, e)
+	}
+	if _, e := f.RedownloadTask(ctx, orig.ID); !errors.Is(e, store.ErrDuplicate) {
+		t.Fatalf("重复重下已完成任务未被拦截: %v", e)
+	}
+	must(t, f.RunOnce(ctx))
+	if f.task(newID).Status != "completed" || f.task(orig.ID).Status != "completed" {
+		t.Fatalf("重下完成后状态异常: orig=%+v new=%+v", f.task(orig.ID), f.task(newID))
+	}
+}
