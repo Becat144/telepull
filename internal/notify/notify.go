@@ -171,7 +171,19 @@ func NewManager(proxyProvider func() string, onError func(error)) *Manager {
 
 func (m *Manager) UpdateConfig(c Config) {
 	m.mu.Lock()
-	m.cfg = c.Normalize()
+	next := c.Normalize()
+	prev := m.cfg
+	// 接收方或渠道开关变化时，旧配置期间积累的待汇总批次不得发往新接收方。
+	if next.TelegramEnabled != prev.TelegramEnabled || next.TelegramBotToken != prev.TelegramBotToken ||
+		next.TelegramChatID != prev.TelegramChatID || next.WebhookEnabled != prev.WebhookEnabled ||
+		next.WebhookURL != prev.WebhookURL {
+		if m.flushTimer != nil {
+			m.flushTimer.Stop()
+			m.flushTimer = nil
+		}
+		m.pending = nil
+	}
+	m.cfg = next
 	m.mu.Unlock()
 }
 

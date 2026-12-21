@@ -102,7 +102,10 @@ func (s *Server) loadSettings() error {
 			}
 			s.settings.Categories = s.settings.Categories.Normalize()
 			s.settings.Routing = s.settings.Routing.Normalize()
-			if len(s.settings.Routing.Rules) == 0 && s.settings.Routing.FallbackMode == "none" && s.settings.Categories.Enabled {
+			// 旧版分类迁移条件必须与 effectiveGlobalRouting 完全一致，
+			// 否则仅配置了白名单/排除标签（无规则）的用户重启后会丢失过滤设置。
+			if len(s.settings.Routing.Rules) == 0 && s.settings.Routing.FallbackMode == "none" &&
+				len(s.settings.Routing.ExcludeTags) == 0 && s.settings.Routing.TagIngestMode == "all" && s.settings.Categories.Enabled {
 				s.settings.Routing = ruleengine.RoutingFromCategories(s.settings.Categories)
 			}
 			if s.settings.StallTimeoutSec < 0 {

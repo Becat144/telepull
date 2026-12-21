@@ -347,6 +347,10 @@ func EffectiveRouting(sourceCfg, globalCfg RoutingConfig) RoutingConfig {
 		merged := s
 		merged.Rules = append(slices.Clone(s.Rules), g.Rules...)
 		merged.ExcludeTags = cleanTagList(append(slices.Clone(s.ExcludeTags), g.ExcludeTags...))
+		// 全局白名单是管理员显式收紧的过滤边界，追加订阅规则不得静默放开。
+		if g.TagIngestMode == "whitelist_only" {
+			merged.TagIngestMode = "whitelist_only"
+		}
 		return merged
 	default: // inherit_global
 		merged := g

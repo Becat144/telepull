@@ -119,3 +119,46 @@ func TestHardlinkMultiMatchAndTagDiscovery(t *testing.T) {
 		t.Fatalf("unexpected discovered tags: %+v", discovered)
 	}
 }
+
+func TestEffectiveRoutingPreservesGlobalWhitelist(t *testing.T) {
+	global := RoutingConfig{
+		RoutingMode:   "custom_only",
+		TagIngestMode: "whitelist_only",
+		ExcludeTags:   []string{"广告"},
+		Rules: []RoutingRule{
+			{Name: "全局纪录片", Match: RoutingMatch{Tags: []string{"纪录片"}, TagMatch: "any"}},
+		},
+	}
+	sourceAppend := RoutingConfig{
+		RoutingMode: "append_global",
+		Rules: []RoutingRule{
+			{Name: "订阅美食", Match: RoutingMatch{Tags: []string{"美食"}, TagMatch: "any"}},
+		},
+	}
+	eff := EffectiveRouting(sourceAppend, global)
+	if eff.TagIngestMode != "whitelist_only" {
+		t.Fatalf("append_global 丢失全局白名单: %+v", eff)
+	}
+	if len(eff.Rules) != 2 || eff.Rules[0].Name != "订阅美食" || eff.Rules[1].Name != "全局纪录片" {
+		t.Fatalf("append_global 规则顺序异常: %+v", eff.Rules)
+	}
+	// 未命中任何规则的视频在合并后仍应被白名单拦截
+	if d := EvaluateRouting(RawMessage{MsgID: 1, Caption: "日常 #生活", Video: true}, nil, eff); d.SkipReason != SkipTagNotMatched {
+		t.Fatalf("合并配置未拦截未命中视频: %+v", d)
+	}
+	// 命中全局规则仍放行；黑名单合并生效
+	if d := EvaluateRouting(RawMessage{MsgID: 2, Caption: "地球 #纪录片", Video: true}, nil, eff); d.SkipReason != "" {
+		t.Fatalf("全局规则命中被误拦: %+v", d)
+	}
+	if d := EvaluateRouting(RawMessage{MsgID: 3, Caption: "美食推广 #美食 #广告", Video: true}, nil, eff); d.SkipReason != SkipExcludedTag {
+		t.Fatalf("合并黑名单未生效: %+v", d)
+	}
+	// inherit_global 与 custom_only 语义回归
+	if eff := EffectiveRouting(DefaultRoutingConfig(), global); eff.TagIngestMode != "whitelist_only" {
+		t.Fatalf("inherit_global 丢失全局白名单: %+v", eff)
+	}
+	custom := RoutingConfig{RoutingMode: "custom_only", TagIngestMode: "all"}
+	if eff := EffectiveRouting(custom, global); eff.TagIngestMode != "all" {
+		t.Fatalf("custom_only 应完全独立于全局: %+v", eff)
+	}
+}

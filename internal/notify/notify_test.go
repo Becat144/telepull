@@ -102,3 +102,30 @@ func TestNotifyBatchTelegramWebhookAndRedaction(t *testing.T) {
 		t.Fatalf("batch notification mismatch: tg=%v feishu=%v refresh=%d", tgTexts, feishuTexts, refreshCalls)
 	}
 }
+
+func TestUpdateConfigReceiverChangeDropsPendingBatch(t *testing.T) {
+	mgr := NewManager(nil, nil)
+	defer mgr.Close()
+	old := Config{
+		Enabled: true, TelegramEnabled: true, TelegramBotToken: "111111:old_token_aaaaaaaaaaaaaa",
+		TelegramChatID: "100", BatchWindowSec: 3600, Events: []string{"completed"},
+	}
+	mgr.UpdateConfig(old)
+	mgr.NotifyCompleted(CompletedItem{Title: "私密影片", Size: 1 << 20})
+	mgr.mu.Lock()
+	if len(mgr.pending) != 1 {
+		mgr.mu.Unlock()
+		t.Fatal("期望积累 1 条待汇总条目")
+	}
+	mgr.mu.Unlock()
+
+	// 更换接收方：旧批次必须被丢弃且计时器停止
+	next := old
+	next.TelegramChatID = "-100999"
+	mgr.UpdateConfig(next)
+	mgr.mu.Lock()
+	defer mgr.mu.Unlock()
+	if len(mgr.pending) != 0 || mgr.flushTimer != nil {
+		t.Fatalf("变更接收方后未清空待汇总批次: pending=%d timer=%v", len(mgr.pending), mgr.flushTimer != nil)
+	}
+}
