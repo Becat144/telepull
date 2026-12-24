@@ -206,12 +206,126 @@ func TestFPKLicenses(t *testing.T) {
 	if !strings.Contains(license, "GNU AFFERO GENERAL PUBLIC LICENSE") || !strings.Contains(license, "Version 3, 19 November 2007") || !strings.Contains(license, "END OF TERMS AND CONDITIONS") {
 		t.Fatal("缺少 AGPL v3 正文")
 	}
+	sbLicense := string(packageFile(t, dir+"sing-box-LICENSE"))
+	for _, s := range []string{
+		"Copyright (C) 2022 by nekohasekai",
+		"GNU General Public License",
+		"version 3 of the License",
+		"no derivative work may use the name or imply association",
+	} {
+		if !strings.Contains(sbLicense, s) {
+			t.Errorf("sing-box-LICENSE 缺少 %q", s)
+		}
+	}
+	gpl := string(packageFile(t, dir+"GPL-3.0.txt"))
+	if !strings.Contains(gpl, "GNU GENERAL PUBLIC LICENSE") || !strings.Contains(gpl, "Version 3, 29 June 2007") || !strings.Contains(gpl, "END OF TERMS AND CONDITIONS") {
+		t.Fatal("缺少 GPL v3 正文")
+	}
 	notice := string(packageFile(t, dir+"NOTICE.txt"))
-	for _, s := range []string{"GNU AGPL v3", "https://github.com/iyear/tdl/releases/tag/v0.20.4", "对应源码", "SHA-256",
+	for _, s := range []string{
+		"GNU AGPL v3", "https://github.com/iyear/tdl/releases/tag/v0.20.4", "对应源码", "SHA-256",
 		"be251adca3ff96c14fd0417f179e9ff119b8073ed3b3c0ac6fe43ec05ebbda77  tdl_Linux_64bit.tar.gz",
-		"d51f9f5d018a5dde6e208dbf27f61439aec30fc61b349e1363af5a3a576ec357  tdl_Linux_arm64.tar.gz"} {
+		"d51f9f5d018a5dde6e208dbf27f61439aec30fc61b349e1363af5a3a576ec357  tdl_Linux_arm64.tar.gz",
+		"SagerNet/sing-box v1.14.11", "sing-box-LICENSE", "GPL-3.0.txt",
+		"https://github.com/SagerNet/sing-box/releases/tag/v1.14.11",
+		"4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec  sing-box-1.14.11-linux-amd64.tar.gz",
+		"ec4d676f4f92b6f75065eb9b8e5ea9a3f4181d0624ba1517b5bebd4409bf4182  sing-box-1.14.11-linux-arm64.tar.gz",
+	} {
 		if !strings.Contains(notice, s) {
 			t.Errorf("公告缺少 %q", s)
 		}
+	}
+}
+
+func TestFPKMainExportsSingBoxBin(t *testing.T) {
+	mainScript := string(packageFile(t, "fpk/cmd/main"))
+	if !strings.Contains(mainScript, `SING_BOX_BIN="${TRIM_APPDEST}/bin/sing-box"`) {
+		t.Fatal("fpk/cmd/main 必须导出 SING_BOX_BIN=\"${TRIM_APPDEST}/bin/sing-box\"")
+	}
+	bash, err := exec.LookPath("bash")
+	if runtime.GOOS == "windows" {
+		if git, e := exec.LookPath("git"); e == nil {
+			bash = filepath.Join(filepath.Dir(git), "..", "bin", "bash.exe")
+			_, err = os.Stat(bash)
+		}
+	}
+	if err != nil {
+		t.Skip("没有可用的 Bash")
+	}
+	// 使用最小化命令语法验证
+	cmd := exec.Command(bash, "-n")
+	cmd.Stdin = strings.NewReader(mainScript)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fpk/cmd/main 语法检查失败: %v\n%s", err, out)
+	}
+	if !strings.Contains(mainScript, `[[ -z ${SING_BOX_BIN:-} && -x "${TRIM_APPDEST}/bin/sing-box" ]]`) {
+		t.Fatal("fpk/cmd/main 必须在文件存在且可执行且未外部覆写时导出 SING_BOX_BIN")
+	}
+}
+
+func TestThirdPartyAssetsAndPythonScripts(t *testing.T) {
+	raw := packageFile(t, "scripts/third_party_assets.json")
+	var manifest map[string]struct {
+		Version          string `json:"version"`
+		Repository       string `json:"repository"`
+		License          string `json:"license"`
+		ReleaseURL       string `json:"release_url"`
+		SourceArchiveURL string `json:"source_archive_url"`
+		BinaryName       string `json:"binary_name"`
+		Assets           map[string]struct {
+			Filename      string `json:"filename"`
+			URL           string `json:"url"`
+			ArchiveMember string `json:"archive_member"`
+			SHA256        string `json:"sha256"`
+			ELFMachine    int    `json:"elf_machine"`
+		} `json:"assets"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("third_party_assets.json 解析失败: %v", err)
+	}
+	shaRe := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	for _, comp := range []string{"tdl", "sing-box"} {
+		item, ok := manifest[comp]
+		if !ok {
+			t.Fatalf("资产清单缺少组件 %s", comp)
+		}
+		if item.Version == "" || item.Repository == "" || item.BinaryName == "" || item.License == "" {
+			t.Fatalf("组件 %s 基础字段不完整: %+v", comp, item)
+		}
+		for plat, wantMachine := range map[string]int{"linux-amd64": 62, "linux-arm64": 183} {
+			asset, ok := item.Assets[plat]
+			if !ok {
+				t.Fatalf("组件 %s 缺少平台 %s", comp, plat)
+			}
+			if !strings.HasPrefix(asset.URL, "https://") || asset.Filename == "" || asset.ArchiveMember == "" {
+				t.Fatalf("组件 %s/%s 字段不合法: %+v", comp, plat, asset)
+			}
+			if !shaRe.MatchString(asset.SHA256) {
+				t.Fatalf("组件 %s/%s SHA-256 格式不合法: %q", comp, plat, asset.SHA256)
+			}
+			if asset.ELFMachine != wantMachine {
+				t.Fatalf("组件 %s/%s elf_machine=%d, 期望 %d", comp, plat, asset.ELFMachine, wantMachine)
+			}
+		}
+	}
+
+	var py string
+	for _, candidate := range []string{"python3", "python"} {
+		if p, err := exec.LookPath(candidate); err == nil {
+			py = p
+			break
+		}
+	}
+	if py == "" {
+		t.Skip("没有可用的 Python")
+	}
+	root := filepath.Join("..", "..")
+	cmd := exec.Command(py, "-m", "py_compile",
+		filepath.Join(root, "scripts", "binary_assets.py"),
+		filepath.Join(root, "scripts", "build_fpk.py"),
+		filepath.Join(root, "scripts", "build_spk.py"),
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Python 脚本语法检查失败: %v\n%s", err, out)
 	}
 }

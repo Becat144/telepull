@@ -11,6 +11,8 @@
 - Vue 3 管理台通过 REST 和 WebSocket 访问 Go 服务。Vite 构建结果嵌入单个服务程序，无需在 NAS 上安装 Node.js、Python 或 Docker。
 - Go 服务管理单管理员登录、订阅轮询、历史扫描、任务队列与断点恢复。SQLite 保存设置、消息水位和下载索引，下载完成后校验产物，遇到同名异内容文件会保留已有文件。
 - 服务通过独立子进程调用固定版本的 `iyear/tdl v0.20.4`。控制与下载可共用一个会话，也能分别授权。系统 FFmpeg 可选，用于截帧生成本地封面。
+- **标准包内置代理核心 `SagerNet/sing-box v1.14.11`**（位于 `bin/sing-box`，无需 root / TUN 权限，也不额外开放端口），作为独立子进程在本地回环提供带认证 SOCKS5，供主程序和 `tdl` 复用。支持外部代理（SOCKS5 / HTTP / HTTPS）与内置代理两种模式，内置代理支持 **VLESS / VMess / Trojan / Shadowsocks (SS) / Hysteria2 / SOCKS / HTTP** 协议及 **Base64 订阅导入**。
+- 启动脚本在 `bin/sing-box` 存在且可执行时自动导出 `SING_BOX_BIN`；Lite 轻量包（`--without-sing-box` / `--lite`）不包含 `bin/sing-box`，也可通过外部环境变量 `SING_BOX_BIN` 指定受信任的 `sing-box` 可执行文件绝对路径。
 - 应用以专用用户运行。私有目录 `TRIM_PKGVAR` 存放 `db/app.db`、`secret.key`、`tdl_home/`、`tmp/` 和 `logs/app.log`。归档视频放在授权共享目录中。勿把私有目录加入媒体库或共享给其他用户。
 
 ## 安装与授权
@@ -48,7 +50,7 @@ location / {
 
 ## 登录、账号画像与队列调度
 
-1. 用安装向导设置的管理员密码登录。在「系统设置 → 网络与代理」测试连通性与代理测速并保存设置。
+1. 用安装向导设置的管理员密码登录。在「系统设置 → 网络与代理」选择外部代理或内置代理模式（内置支持 VLESS / VMess / Trojan / SS / Hysteria2 / SOCKS / HTTP 节点链接与 Base64 订阅导入），测试连通性与代理测速并保存设置。
 2. **默认只需扫码登录 1 次**即可完整运行监听、扫描与下载：在 Telegram 手机端打开「设置 → 设备 → 连接桌面设备」扫描二维码（或使用手机号登录、导入未设锁屏密码的 Desktop `tdata`）。
 3. 登录后在「系统设置 → Telegram 账号」可查看 **账号画像卡片**（昵称、`@username`、今日/累计入库统计、数据中心 DC 节点建议、限流冷却状态），并按是否开通 **Telegram Premium 会员** 一键应用推荐并发档位：
    - **稳健档（普通账号推荐）**：2 并发 × 4 线程
@@ -166,30 +168,41 @@ go run ./cmd/server serve
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-fpk.ps1 -Arch all
-powershell -ExecutionPolicy Bypass -File scripts/build-fpk.ps1 -Arch arm -Version 2.0.0 -TdlCacheDir D:\tdl-cache
+powershell -ExecutionPolicy Bypass -File scripts/build-fpk.ps1 -Arch arm -Version 2.0.0 -TdlCacheDir D:\tdl-cache -CacheDir D:\proxy-cache -Offline
+powershell -ExecutionPolicy Bypass -File scripts/build-fpk.ps1 -Arch x86 -Lite
 ```
 
 ```bash
 bash scripts/build-fpk.sh --arch all
-bash scripts/build-fpk.sh --arch x86 --version 2.0.0 --tdl-cache-dir /opt/tdl-cache
+bash scripts/build-fpk.sh --arch x86 --version 2.0.0 --tdl-cache-dir /opt/tdl-cache --cache-dir /opt/proxy-cache --offline
+bash scripts/build-fpk.sh --arch arm --sing-box-bin /opt/bin/sing-box
+bash scripts/build-fpk.sh --arch all --without-sing-box
 ```
 
 - `x86` 对应 Linux amd64，`arm` 对应 Linux arm64，默认 `all`、版本 `2.0.0`。脚本先做 Vue 类型检查和构建，再交叉编译静态服务，写入版本、Git 提交号和 UTC 构建时间。
-- 默认缓存为 `dist/tdl-cache/v0.20.4/`。离线构建时预装前端依赖、预热 Go 模块缓存，并将 `tdl_Linux_64bit.tar.gz` 和 `tdl_Linux_arm64.tar.gz` 原样放入指定缓存目录。已有文件也会强制校验 SHA-256，校验失败时需替换对应文件。
-- 暂存目录为 `dist/stage-x86/` 与 `dist/stage-arm/`，每次重新生成。结果为 `dist/tg-fnos-dl-2.0.0-x86.fpk` 和 `dist/tg-fnos-dl-2.0.0-arm.fpk`。构建日志包含精确字节数与 SHA-256。时间戳会使不同构建的摘要变化。
+- 第三方资产清单与公共下载/校验/安全解压逻辑位于 `scripts/third_party_assets.json` 与 `scripts/binary_assets.py`（强制 SHA-256 校验、防 tar slip 与符号链接遍历、校验 ELF 64 位目标架构头 `x86_64` / `aarch64`）。
+- 默认缓存：`tdl` 位于 `dist/tdl-cache/v0.20.4/`，`sing-box` 位于 `dist/proxy-cache/sing-box/1.14.11/`。已有缓存文件也会强制重算 SHA-256；`--offline`（`-Offline`）模式下缺失缓存文件会直接报错且不联网。
+- 新增构建参数：
+  - `--sing-box-bin <路径>` / `-SingBoxBin <路径>`：使用本地 `sing-box` Linux ELF 二进制覆盖（需配合单一 `--arch`）。
+  - `--without-sing-box` / `--lite` / `-WithoutSingBox` / `-Lite`：生成不含 `bin/sing-box` 的轻量包（输出文件带 `-lite` 后缀）。
+  - `--cache-dir <目录>`（别名 `--proxy-cache-dir`）/ `-CacheDir <目录>`：指定 `sing-box` 发布归档缓存目录。
+  - `--offline` / `-Offline`：禁用联网下载，仅使用本地缓存。
+- 暂存目录为 `dist/stage-x86/` 与 `dist/stage-arm/`，每次重新生成。结果为 `dist/tg-fnos-dl-2.0.0-x86.fpk` 和 `dist/tg-fnos-dl-2.0.0-arm.fpk`（轻量包为 `-lite.fpk`）。构建日志包含精确字节数、组件摘要与 SHA-256。时间戳会使不同构建的摘要变化。
 - 有 `fnpack` 时调用官方构建命令。未配置开发者证书时使用支持 `--nosign` 的版本进行本地调试。Windows 下未签名包会重写 Linux 执行权限。缺少 `fnpack` 时按同样的双层压缩结构生成未签名包，外层清单校验内层 `app.tgz`。
 - **未签名包仅供本地测试。** 正式发布请在 Linux 上按[飞牛签名指南](https://developer.fnnas.com/docs/quick-started/app-signing/)配置证书后重新构建并实机复测。也可以在 Linux 上从已准备好执行权限的暂存目录运行 `fnpack build --directory dist/stage-x86` 或 `fnpack build --directory dist/stage-arm`。请勿修改签名后的包。
 
 ### 构建群晖 DSM 7 双架构安装包 (`.spk`)
 
-与飞牛 `.fpk` 共用 `dist/tdl-cache/v0.20.4/` 缓存，无需额外依赖即可生成 `dist/tg-syno-dl-2.0.0-x86_64.spk` 与 `dist/tg-syno-dl-2.0.0-arm64.spk`，详见[群晖 DSM 7 安装与使用指南](docs/synology-dsm7-guide.md)：
+与飞牛 `.fpk` 共用 `dist/tdl-cache/v0.20.4/` 与 `dist/proxy-cache/sing-box/1.14.11/` 缓存，并支持相同的 `--sing-box-bin`、`--without-sing-box` / `--lite`、`--cache-dir` / `--proxy-cache-dir` 与 `--offline` 参数，无需额外依赖即可生成 `dist/tg-syno-dl-2.0.0-x86_64.spk` 与 `dist/tg-syno-dl-2.0.0-arm64.spk`（轻量包带 `-lite.spk` 后缀），详见[群晖 DSM 7 安装与使用指南](docs/synology-dsm7-guide.md)：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-spk.ps1 -Arch all
+powershell -ExecutionPolicy Bypass -File scripts/build-spk.ps1 -Arch x86_64 -Lite
 ```
 
 ```bash
 bash scripts/build-spk.sh --arch all
+bash scripts/build-spk.sh --arch arm64 --cache-dir /opt/proxy-cache --offline
 ```
 
 ## 运维与恢复
@@ -209,6 +222,9 @@ unset newpw
 
 ## 第三方开源许可
 
-安装包附带未经修改的 [iyear/tdl v0.20.4](https://github.com/iyear/tdl/releases/tag/v0.20.4)，适用 GNU AGPL v3。见[完整许可文本](fpk/THIRD_PARTY_LICENSES/tdl-LICENSE)、[版本、校验和及源码提供说明](fpk/THIRD_PARTY_LICENSES/NOTICE.txt)和[对应版本源码](https://github.com/iyear/tdl/tree/v0.20.4)。安装后也可在 `target/THIRD_PARTY_LICENSES/` 查阅。
+安装包按架构附带以下未经修改的独立第三方可执行文件（不静态链接至主程序），完整许可声明、SHA-256 校验和与源码获取说明位于 [fpk/THIRD_PARTY_LICENSES/NOTICE.txt](fpk/THIRD_PARTY_LICENSES/NOTICE.txt)，安装后也可在 `target/THIRD_PARTY_LICENSES/` 查阅（构建时同时复制根目录 [LICENSE](LICENSE) 为 `tg-fnos-dl-LICENSE`）：
+
+- **[iyear/tdl v0.20.4](https://github.com/iyear/tdl/releases/tag/v0.20.4)**：GNU AGPL v3，见[完整许可文本](fpk/THIRD_PARTY_LICENSES/tdl-LICENSE)和[对应版本源码](https://github.com/iyear/tdl/tree/v0.20.4)。
+- **[SagerNet/sing-box v1.14.11](https://github.com/SagerNet/sing-box/releases/tag/v1.14.11)**（标准包附带 `bin/sing-box`）：GNU GPL v3 or later（附名称与关联使用限制声明），见[上游许可声明](fpk/THIRD_PARTY_LICENSES/sing-box-LICENSE)、[GNU GPL v3 完整条款](fpk/THIRD_PARTY_LICENSES/GPL-3.0.txt)和[对应版本源码](https://github.com/SagerNet/sing-box/tree/v1.14.11)。本应用不暗示与 SagerNet / sing-box 上游存在任何官方授权、合作或背书关系。
 
 对外分发前须按实际分发方式履行许可义务，保留声明，确保接收者可获取完整对应源码及所需构建脚本。网络分发时在安装包下载处提供清晰、持续有效且不另收费的源码获取方式。若修改 tdl 并提供网络交互，还需核对第 13 条的远程用户源码提供要求。

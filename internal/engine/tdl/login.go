@@ -144,13 +144,19 @@ func (a *Adapter) login(ctx context.Context, ns string, emit func(engine.LoginEv
 		cleanup()
 		return nil, err
 	}
+	rawProxy, release, err := a.acquireProxy(ctx)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	s := &loginSession{done: make(chan struct{}), cancel: cancel, emit: emit, prompted: map[string]bool{}}
 	go func() {
 		defer close(s.done)
 		defer cancel()
 		defer cleanup()
-		_, s.err = a.run(ctx, ns, a.Proxy(), &invocation{login: s}, args...)
+		defer release()
+		_, s.err = a.run(ctx, ns, rawProxy, &invocation{login: s}, args...)
 		s.mu.Lock()
 		s.stdin = nil
 		s.pending = ""

@@ -22,7 +22,7 @@ type Config struct {
 	ServicePort                int
 	GatewaySocket              string
 	GatewayPrefix              string
-	AppEnv, TDLBin, EngineMode string
+	AppEnv, TDLBin, SingBoxBin, EngineMode string
 	TLSCertFile, TLSKeyFile    string
 	TLSAutoSelfSigned          bool
 	SecretKey                  []byte `json:"-"`
@@ -71,6 +71,7 @@ func Load() (Config, error) {
 		AppEnv:        envOr("APP_ENV", "production"),
 		EngineMode:    envOr("ENGINE_MODE", "tdl"),
 		TDLBin:        envOr("TDL_BIN", "tdl"),
+		SingBoxBin:    envOr("SING_BOX_BIN", "sing-box"),
 		TLSCertFile:   os.Getenv("TLS_CERT_FILE"),
 		TLSKeyFile:    os.Getenv("TLS_KEY_FILE"),
 	}

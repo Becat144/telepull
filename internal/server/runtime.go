@@ -14,6 +14,7 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/media"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/notify"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/poller"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/ruleengine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/scanner"
@@ -32,6 +33,7 @@ func (s *Server) configureSync() {
 	s.poller.Rule = s.settings.Rule
 	s.poller.GlobalRouting = globalRouting
 	s.poller.AllowedRoots = s.cfg.AllowedRoots
+	s.poller.ProxyReady = s.proxyReady
 	ss := s.sessions
 	s.poller.OnError = func(id int64, e error) { s.workerError(ss, fmt.Sprintf("poll:%d", id), e) }
 	s.scanner = scanner.New(s.db, s.sessions)
@@ -42,6 +44,9 @@ func (s *Server) configureSync() {
 
 func (s *Server) workerError(group *engine.Sessions, category string, err error) {
 	s.audit(category, err)
+	if errors.Is(err, proxy.ErrProxyUnavailable) {
+		return
+	}
 	var flood *engine.FloodWaitError
 	if errors.As(err, &flood) && s.notifier != nil {
 		s.notifier.NotifyAlert("flood_wait", "TG 视频下载器 · 触发 Telegram 限流", fmt.Sprintf("接口请求触发限流，系统已自动退避 %s 后继续。", flood.Wait), 30*time.Minute)
@@ -106,6 +111,7 @@ func (s *Server) newDownloader() *downloader.Downloader {
 			s.notifier.NotifyAlert("failed", "TG 视频下载器 · 下载任务失败", fmt.Sprintf("任务 #%d (%s) 最终失败：%s", a.ID, raw.DisplayTitle(), reason), 0)
 		}
 	}
+	d.ProxyReady = s.proxyReady
 	d.SetPaused(s.paused.Load(), !s.pauseGraceful.Load())
 	return d
 }
@@ -137,6 +143,14 @@ func (s *Server) bindAsync() {
 		s.mu.Lock()
 		if s.flow == nil && s.sessions == nil {
 			s.sessionError = engine.ErrOffline.Error()
+		}
+		s.mu.Unlock()
+		return
+	}
+	if !s.proxyReady() {
+		s.mu.Lock()
+		if s.flow == nil && s.sessions == nil {
+			s.sessionError = proxy.ErrProxyUnavailable.Error()
 		}
 		s.mu.Unlock()
 		return
@@ -186,6 +200,9 @@ func (s *Server) bind() error {
 	}
 	if !s.hasTDLSession("control") {
 		return s.applyBound(nil, engine.ErrOffline, false)
+	}
+	if !s.proxyReady() {
+		return s.applyBound(nil, proxy.ErrProxyUnavailable, false)
 	}
 	group, e := engine.NewBoundSessions(s.ctx, s.api, s.dual, s.db)
 	dlOnline := s.dual && e == nil
@@ -283,6 +300,9 @@ func (s *Server) scanLoop(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
+		if !s.proxyReady() {
+			continue
+		}
 		if !s.mu.TryRLock() {
 			continue
 		}
@@ -298,6 +318,9 @@ func (s *Server) scanLoop(ctx context.Context) {
 				return
 			}
 			if e = sc.Step(ctx, job.ID); e != nil && ctx.Err() == nil && !errors.Is(e, store.ErrStale) {
+				if errors.Is(e, proxy.ErrProxyUnavailable) {
+					break
+				}
 				var flood *engine.FloodWaitError
 				if errors.As(e, &flood) {
 					break

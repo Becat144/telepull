@@ -118,13 +118,25 @@ func (tx *Tx) ClearCompleted(ids []int64) (int64, error) {
 	return n, nil
 }
 
-func (r queries) IndexPage(search string, limit, offset int) ([]Downloaded, int, error) {
+// IndexItem 在去重索引记录上附带最近一次已完成任务的命中规则与标签元数据。
+type IndexItem struct {
+	Downloaded
+	MatchedRuleName  string `db:"matched_rule_name" json:"matched_rule_name,omitempty"`
+	ResolvedCategory string `db:"resolved_category" json:"resolved_category,omitempty"`
+	MatchedTagsJSON  string `db:"matched_tags_json" json:"matched_tags_json,omitempty"`
+}
+
+func (r queries) IndexPage(search string, limit, offset int) ([]IndexItem, int, error) {
 	const where = ` WHERE instr(lower(final_path),lower(?1))>0 OR instr(lower(peer_key),lower(?1))>0 OR CAST(msg_id AS TEXT)=?1 OR file_sha256=?1`
 	total, err := get[int](r, "SELECT count(*) FROM downloaded_index"+where, search)
 	if err != nil {
 		return nil, 0, err
 	}
-	items, err := list[Downloaded](r, "SELECT * FROM downloaded_index"+where+" ORDER BY id DESC LIMIT ?2 OFFSET ?3", search, limit, offset)
+	items, err := list[IndexItem](r, `SELECT d.*,
+		COALESCE((SELECT t.matched_rule_name FROM download_tasks t WHERE t.account_id=d.account_id AND t.peer_key=d.peer_key AND t.msg_id=d.msg_id AND t.status='completed' AND t.final_path=d.final_path ORDER BY t.id DESC LIMIT 1), '') AS matched_rule_name,
+		COALESCE((SELECT t.resolved_category FROM download_tasks t WHERE t.account_id=d.account_id AND t.peer_key=d.peer_key AND t.msg_id=d.msg_id AND t.status='completed' AND t.final_path=d.final_path ORDER BY t.id DESC LIMIT 1), '') AS resolved_category,
+		COALESCE((SELECT t.matched_tags_json FROM download_tasks t WHERE t.account_id=d.account_id AND t.peer_key=d.peer_key AND t.msg_id=d.msg_id AND t.status='completed' AND t.final_path=d.final_path ORDER BY t.id DESC LIMIT 1), '') AS matched_tags_json
+	FROM downloaded_index d`+where+` ORDER BY d.id DESC LIMIT ?2 OFFSET ?3`, search, limit, offset)
 	return items, total, err
 }
 

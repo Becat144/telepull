@@ -10,7 +10,7 @@ const { rows, page, pages, total, load, loading } = usePage<Log>(() => 'logs' + 
 onMounted(() => load())
 </script>
 <template>
-  <div class="stack">
+  <div class="stack page-view">
     <div class="page-head">
       <div>
         <span class="eyebrow">飞牛应用 · 诊断追踪</span>

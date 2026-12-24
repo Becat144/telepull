@@ -13,6 +13,7 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/auth"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
 )
 
@@ -156,8 +157,10 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, mode string)
 		cancel()
 		s.flow = nil
 		s.hub.private(flow.owner, "login_error", redact.RedactString(e.Error()))
-		s.bind()
-		fail(w, 400, e)
+		if !errors.Is(e, proxy.ErrProxyUnavailable) {
+			s.bind()
+		}
+		failProxyError(w, e)
 		return
 	}
 	s.wg.Add(1)

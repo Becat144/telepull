@@ -13,9 +13,17 @@ import tarfile
 import tempfile
 import zlib
 
-ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import binary_assets
+
+ROOT = SCRIPT_DIR.parent
 DIST = ROOT / "dist"
-TDL = "v0.20.4"
+MANIFEST = binary_assets.load_manifest()
+TDL = MANIFEST["tdl"]["version"]
+SING_BOX = MANIFEST["sing-box"]["version"]
 
 X86_64_SYNO_ARCH = (
     "x86_64 apollolake avoton braswell broadwell broadwellnk broadwellnkv2 "
@@ -26,18 +34,8 @@ X86_64_SYNO_ARCH = (
 ARM64_SYNO_ARCH = "aarch64 armv8 armada37xx rtd1296 rtd1619 rtd1619b"
 
 TARGETS = {
-    "x86_64": (
-        "amd64",
-        "tdl_Linux_64bit.tar.gz",
-        "be251adca3ff96c14fd0417f179e9ff119b8073ed3b3c0ac6fe43ec05ebbda77",
-        X86_64_SYNO_ARCH,
-    ),
-    "arm64": (
-        "arm64",
-        "tdl_Linux_arm64.tar.gz",
-        "d51f9f5d018a5dde6e208dbf27f61439aec30fc61b349e1363af5a3a576ec357",
-        ARM64_SYNO_ARCH,
-    ),
+    "x86_64": ("amd64", X86_64_SYNO_ARCH),
+    "arm64": ("arm64", ARM64_SYNO_ARCH),
 }
 ARCH_ALIASES = {"x86": "x86_64", "amd64": "x86_64", "arm": "arm64", "aarch64": "arm64"}
 ICON_SIZES = (16, 24, 32, 48, 64, 72, 256)
@@ -50,14 +48,17 @@ REQUIRED_SCRIPTS = (
     "postupgrade",
     "start-stop-status",
 )
+REQUIRED_LICENSES = (
+    "NOTICE.txt",
+    "tdl-LICENSE",
+    "sing-box-LICENSE",
+    "GPL-3.0.txt",
+    "tg-fnos-dl-LICENSE",
+)
 
 
 def digest(path: Path, algorithm: str = "sha256") -> str:
-    h = hashlib.new(algorithm)
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    return binary_assets.digest(path, algorithm=algorithm)
 
 
 def decode_rgba_png(data: bytes) -> tuple[int, int, bytearray]:
@@ -187,36 +188,6 @@ def generate_icons(stage: Path) -> None:
             target.write_bytes(resize_rgba_box(w, h, px, sz))
 
 
-def install_tdl(cache: Path, target: Path, filename: str, expected: str) -> None:
-    cache.mkdir(parents=True, exist_ok=True)
-    archive = cache / filename
-    if not archive.exists():
-        print(f"下载 iyear/tdl {TDL} {filename}", flush=True)
-        with tempfile.TemporaryDirectory(dir=cache) as tmp:
-            part = Path(tmp) / filename
-            url = f"https://github.com/iyear/tdl/releases/download/{TDL}/{filename}"
-            subprocess.run(
-                [
-                    "curl", "-fsSL", "--retry", "3", "--proto", "=https",
-                    "--connect-timeout", "30", "--max-time", "600", "-o", str(part), url,
-                ],
-                check=True,
-            )
-            if digest(part) != expected:
-                raise ValueError(f"{filename} 下载校验失败")
-            part.replace(archive)
-    if digest(archive) != expected:
-        raise ValueError(f"{archive} SHA-256 不匹配，请更换缓存文件")
-    print(f"{filename} SHA-256 校验通过 {expected}", flush=True)
-    with tarfile.open(archive, "r:gz") as tar:
-        entry = tar.getmember("tdl")
-        if not entry.isfile():
-            raise ValueError("tdl 不是普通文件")
-        with tar.extractfile(entry) as src, target.open("wb") as dest:
-            shutil.copyfileobj(src, dest)
-    target.chmod(0o755)
-
-
 def prepare(stage: Path, arch: str, spk_version: str, syno_arch: str) -> None:
     if stage.resolve() != (ROOT / "dist" / f"stage-spk-{arch}").resolve():
         raise ValueError("暂存目录路径无效")
@@ -228,6 +199,10 @@ def prepare(stage: Path, arch: str, spk_version: str, syno_arch: str) -> None:
     shutil.copy2(stage / "conf/tg-syno-dl.sc", stage / "app/conf/tg-syno-dl.sc")
     (stage / "conf/tg-syno-dl.sc").unlink()
     shutil.copytree(ROOT / "fpk/THIRD_PARTY_LICENSES", stage / "app/THIRD_PARTY_LICENSES")
+    root_license = ROOT / "LICENSE"
+    if not root_license.is_file():
+        raise ValueError(f"缺少根目录许可文件: {root_license}")
+    shutil.copy2(root_license, stage / "app/THIRD_PARTY_LICENSES/tg-fnos-dl-LICENSE")
     generate_icons(stage)
 
     text_files = [
@@ -273,8 +248,9 @@ def outer_mode(info: tarfile.TarInfo) -> tarfile.TarInfo:
     return info
 
 
-def package_spk(stage: Path, arch: str, version: str) -> Path:
-    dest = DIST / f"tg-syno-dl-{version}-{arch}.spk"
+def package_spk(stage: Path, arch: str, version: str, *, include_sing_box: bool = True) -> Path:
+    suffix = "" if include_sing_box else "-lite"
+    dest = DIST / f"tg-syno-dl-{version}-{arch}{suffix}.spk"
     with tempfile.TemporaryDirectory(dir=DIST) as tmp_str:
         tmp = Path(tmp_str)
         payload = tmp / "package.tgz"
@@ -299,7 +275,7 @@ def package_spk(stage: Path, arch: str, version: str) -> Path:
             tar.add(stage / "scripts", "scripts", filter=outer_mode)
             tar.add(payload, "package.tgz", filter=outer_mode)
 
-        verify_spk(out)
+        verify_spk(out, include_sing_box=include_sing_box)
         if dest.exists():
             dest.unlink()
         out.replace(dest)
@@ -307,7 +283,7 @@ def package_spk(stage: Path, arch: str, version: str) -> Path:
     return dest
 
 
-def verify_spk(spk_path: Path) -> None:
+def verify_spk(spk_path: Path, *, include_sing_box: bool = True) -> None:
     head = spk_path.read_bytes()[:4]
     if head.startswith(b"\x1f\x8b"):
         raise ValueError(".spk 外层不能使用 gzip 压缩")
@@ -321,7 +297,15 @@ def verify_spk(spk_path: Path) -> None:
             m = outer.getmember(f"scripts/{s}")
             if m.mode & 0o777 != 0o755:
                 raise ValueError(f"scripts/{s} 权限异常: {oct(m.mode)}")
-        for req in ("conf/privilege", "conf/resource", "WIZARD_UIFILES/install_uifile", "PACKAGE_ICON.PNG", "PACKAGE_ICON_256.PNG", "package.tgz"):
+        for req in (
+            "conf/privilege",
+            "conf/resource",
+            "WIZARD_UIFILES/install_uifile",
+            "PACKAGE_ICON.PNG",
+            "PACKAGE_ICON_256.PNG",
+            "LICENSE",
+            "package.tgz",
+        ):
             outer.getmember(req)
         info_text = outer.extractfile("INFO").read().decode("utf-8")
         pkg_bytes = outer.extractfile("package.tgz").read()
@@ -329,11 +313,18 @@ def verify_spk(spk_path: Path) -> None:
         if f'checksum="{actual_md5}"' not in info_text:
             raise ValueError("INFO checksum 与 package.tgz MD5 不一致")
         with tarfile.open(fileobj=outer.extractfile("package.tgz"), mode="r:gz") as inner:
-            for bin_name in ("bin/tdl", "bin/tg-fnos-dl"):
+            expected_bins = ["bin/tdl", "bin/tg-fnos-dl"]
+            if include_sing_box:
+                expected_bins.append("bin/sing-box")
+            for bin_name in expected_bins:
                 if inner.getmember(bin_name).mode & 0o777 != 0o755:
                     raise ValueError(f"{bin_name} 缺少 0755 可执行权限")
-            for asset in ("conf/tg-syno-dl.sc", "ui/config", "THIRD_PARTY_LICENSES/NOTICE.txt", "THIRD_PARTY_LICENSES/tdl-LICENSE"):
+            if not include_sing_box and "bin/sing-box" in inner.getnames():
+                raise ValueError("Lite 包不应包含 bin/sing-box")
+            for asset in ("conf/tg-syno-dl.sc", "ui/config"):
                 inner.getmember(asset)
+            for lic in REQUIRED_LICENSES:
+                inner.getmember(f"THIRD_PARTY_LICENSES/{lic}")
             for sz in ICON_SIZES:
                 inner.getmember(f"ui/images/icon_{sz}.png")
 
@@ -344,6 +335,23 @@ def main() -> None:
     parser.add_argument("--version", default="2.0.0")
     parser.add_argument("--build", default="0001")
     parser.add_argument("--tdl-cache-dir", type=Path, default=DIST / "tdl-cache" / TDL)
+    parser.add_argument(
+        "--cache-dir",
+        "--proxy-cache-dir",
+        dest="cache_dir",
+        type=Path,
+        default=DIST / "proxy-cache" / "sing-box" / SING_BOX,
+        help="sing-box 发布归档缓存目录",
+    )
+    parser.add_argument("--sing-box-bin", type=Path, default=None, help="使用本地 sing-box Linux ELF 二进制覆盖")
+    parser.add_argument(
+        "--without-sing-box",
+        "--lite",
+        dest="without_sing_box",
+        action="store_true",
+        help="构建不包含 bin/sing-box 的轻量包",
+    )
+    parser.add_argument("--offline", action="store_true", help="离线模式，缺少缓存文件时直接失败而不联网")
     parser.add_argument("--skip-web-build", action="store_true", help="前端产物已最新时跳过重复构建")
     args = parser.parse_args()
 
@@ -351,7 +359,12 @@ def main() -> None:
         parser.error("版本号应为 2.0.0 或 2.0.0-beta.1 等格式")
     if not re.fullmatch(r"\d{4}", args.build, re.ASCII):
         parser.error("build 编号应为 4 位数字，如 0001")
+    if args.sing_box_bin and args.without_sing_box:
+        parser.error("--sing-box-bin 不能与 --without-sing-box / --lite 同时使用")
+    if args.sing_box_bin and args.arch == "all":
+        parser.error("使用 --sing-box-bin 时请通过 --arch 指定单一目标架构 (x86_64 或 arm64)")
 
+    include_sing_box = not args.without_sing_box
     spk_version = f"{args.version.split('-', 1)[0]}-{args.build}"
     DIST.mkdir(parents=True, exist_ok=True)
 
@@ -370,7 +383,7 @@ def main() -> None:
 
     selected = list(TARGETS) if args.arch == "all" else [ARCH_ALIASES.get(args.arch, args.arch)]
     for arch in selected:
-        goarch, filename, sha, syno_arch = TARGETS[arch]
+        goarch, syno_arch = TARGETS[arch]
         stage = DIST / f"stage-spk-{arch}"
         prepare(stage, arch, spk_version, syno_arch)
         print(f"编译群晖 DSM 7 Linux {goarch} ({arch}) {spk_version}", flush=True)
@@ -380,8 +393,30 @@ def main() -> None:
             env=dict(os.environ, GOOS="linux", GOARCH=goarch, CGO_ENABLED="0"),
             check=True,
         )
-        install_tdl(args.tdl_cache_dir, stage / "app/bin/tdl", filename, sha)
-        package_spk(stage, arch, args.version)
+        components = [
+            binary_assets.install_component(
+                "tdl", goarch, stage / "app/bin/tdl",
+                cache_dir=args.tdl_cache_dir, offline=args.offline, manifest=MANIFEST,
+            )
+        ]
+        if include_sing_box:
+            if args.sing_box_bin is not None:
+                sb_info = binary_assets.install_local_binary(
+                    "sing-box", goarch, args.sing_box_bin, stage / "app/bin/sing-box"
+                )
+            else:
+                sb_info = binary_assets.install_component(
+                    "sing-box", goarch, stage / "app/bin/sing-box",
+                    cache_dir=args.cache_dir, offline=args.offline, manifest=MANIFEST,
+                )
+            components.append(sb_info)
+        for info in components:
+            print(
+                f"组件 {info['component']} {info['version']} ({info['source']}) "
+                f"{info['size']} 字节 SHA-256 {info['binary_sha256']}",
+                flush=True,
+            )
+        package_spk(stage, arch, args.version, include_sing_box=include_sing_box)
 
 
 if __name__ == "__main__":

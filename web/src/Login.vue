@@ -48,33 +48,33 @@ async function submit() {
         <svg class="illustration" viewBox="0 0 420 300" aria-hidden="true">
           <defs>
             <linearGradient id="nas-top" x1="0" x2="1" y1="0" y2="1">
-              <stop stop-color="#e8faf4" />
-              <stop offset="1" stop-color="#bcebe0" />
+              <stop stop-color="#eff6ff" />
+              <stop offset="1" stop-color="#bfdbfe" />
             </linearGradient>
             <linearGradient id="nas-left" x1="0" x2="1" y1="0" y2=".9">
-              <stop stop-color="#134e4a" />
-              <stop offset="1" stop-color="#0d3738" />
+              <stop stop-color="#173459" />
+              <stop offset="1" stop-color="#0f233e" />
             </linearGradient>
             <linearGradient id="nas-right" x1="0" x2="1" y1="0" y2="1">
-              <stop stop-color="#1d6a62" />
-              <stop offset="1" stop-color="#0f4749" />
+              <stop stop-color="#1e497c" />
+              <stop offset="1" stop-color="#133158" />
             </linearGradient>
           </defs>
           <g transform="translate(0 10)">
-            <path d="m49 218 167-56 162 54-170 64Z" fill="#041c1a" opacity=".34" />
-            <path d="m49 205 167-56 162 54-170 64Z" fill="none" stroke="#5eead4" stroke-opacity=".35" stroke-width="1.3" />
+            <path d="m49 218 167-56 162 54-170 64Z" fill="#040d1a" opacity=".4" />
+            <path d="m49 205 167-56 162 54-170 64Z" fill="none" stroke="#60a5fa" stroke-opacity=".36" stroke-width="1.3" />
             <path d="M101 130 217 92l104 34-116 41Z" fill="url(#nas-top)" />
             <path d="M101 130 205 167v79L101 209Z" fill="url(#nas-left)" />
             <path d="M205 167 321 126v79l-116 41Z" fill="url(#nas-right)" />
             <g transform="matrix(1 .35 0 1 111 144)">
-              <rect v-for="i in 4" :key="i" :x="(i - 1) * 19" width="15" height="56" rx="4" fill="#0b2a2c" stroke="#2dd4bf" stroke-opacity=".28" />
-              <path v-for="i in 4" :key="i" :d="'M' + ((i - 1) * 19 + 7) + ' 10v28'" stroke="#1e5c59" stroke-width="3.5" stroke-linecap="round" />
-              <circle v-for="i in 4" :key="i" :cx="(i - 1) * 19 + 7" cy="47" r="2.2" fill="#34d399" />
+              <rect v-for="i in 4" :key="i" :x="(i - 1) * 19" width="15" height="56" rx="4" fill="#0b1b30" stroke="#60a5fa" stroke-opacity=".3" />
+              <path v-for="i in 4" :key="i" :d="'M' + ((i - 1) * 19 + 7) + ' 10v28'" stroke="#234d7e" stroke-width="3.5" stroke-linecap="round" />
+              <circle v-for="i in 4" :key="i" :cx="(i - 1) * 19 + 7" cy="47" r="2.2" fill="#30d158" />
               <circle cx="79" cy="8" r="4" fill="#38bdf8" />
             </g>
-            <path d="M62 104C16 52 84 19 126 48s10 75-22 48c-26-23 58-31 92-48" fill="none" stroke="#5eead4" stroke-opacity=".75" stroke-width="2" stroke-dasharray="5 7" stroke-linecap="round" />
-            <path d="m170 39 122-51-29 102-39-35-24 16 4-25Z" fill="#0ea5e9" />
-            <path d="m200 70 4-25 69-42-49 51Z" fill="#bae6fd" />
+            <path d="M62 104C16 52 84 19 126 48s10 75-22 48c-26-23 58-31 92-48" fill="none" stroke="#7dd3fc" stroke-opacity=".75" stroke-width="2" stroke-dasharray="5 7" stroke-linecap="round" />
+            <path d="m170 39 122-51-29 102-39-35-24 16 4-25Z" fill="#0a84ff" />
+            <path d="m200 70 4-25 69-42-49 51Z" fill="#e0f2fe" />
             <path d="m170 39 122-51-88 57Z" fill="#38bdf8" />
           </g>
         </svg>
@@ -114,14 +114,17 @@ async function submit() {
             </span>
           </label>
           <label v-if="setup">确认密码
-            <input v-model="confirmation" type="password" autocomplete="new-password" placeholder="请再次输入密码" required>
+            <span class="secret">
+              <LockKeyhole />
+              <input v-model="confirmation" :type="visible ? 'text' : 'password'" autocomplete="new-password" placeholder="请再次输入密码" required>
+            </span>
           </label>
-          <p v-if="error" role="alert" class="danger">{{ error }}</p>
+          <p v-if="error" role="alert" class="danger" style="font-size:13px;font-weight:520">{{ error }}</p>
           <button class="primary big" :disabled="busy || seconds > 0">
             {{ seconds ? seconds + ' 秒后重试' : busy ? '正在验证…' : setup ? '创建并登录' : '登录管理台' }}
             <ArrowRight />
           </button>
-          <small>连续输错 5 次将锁定 5 分钟。</small>
+          <small>连续输错 5 次将自动保护锁定 5 分钟。</small>
         </template>
       </form>
     </section>

@@ -91,13 +91,22 @@ func (a *Adapter) batchArgs(req engine.DownloadBatchRequest) ([]string, error) {
 // dl -f 忽略对话类型，按频道、用户、普通群的顺序解析数字 ID。先在相同会话
 // 用 -c 数字 ID 核对一条原始消息，收藏夹也必须走数字解析，防止与频道串号。
 func (a *Adapter) checkDownloadPeers(ctx context.Context, ns string, items []engine.DownloadItem) error {
+	rawProxy, release, err := a.acquireProxy(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return a.checkDownloadPeersWithProxy(ctx, ns, rawProxy, items)
+}
+
+func (a *Adapter) checkDownloadPeersWithProxy(ctx context.Context, ns, rawProxy string, items []engine.DownloadItem) error {
 	checked := map[string]bool{}
 	for _, item := range items {
 		task := item.Task
 		if checked[task.PeerKey] {
 			continue
 		}
-		r, err := a.exportMessages(ctx, ns, engine.ExportRequest{PeerKey: task.PeerKey, FromID: task.MsgID, ToID: task.MsgID}, true)
+		r, err := a.exportMessagesWithProxy(ctx, ns, rawProxy, engine.ExportRequest{PeerKey: task.PeerKey, FromID: task.MsgID, ToID: task.MsgID}, true)
 		if err != nil {
 			return err
 		}
@@ -115,12 +124,17 @@ func (a *Adapter) DownloadBatch(ctx context.Context, ns string, req engine.Downl
 	if err != nil {
 		return result, err
 	}
-	if err = a.checkDownloadPeers(ctx, ns, req.Items); err != nil {
+	rawProxy, release, err := a.acquireProxy(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer release()
+	if err = a.checkDownloadPeersWithProxy(ctx, ns, rawProxy, req.Items); err != nil {
 		return result, err
 	}
 	failed := map[string]bool{}
 	done := make(chan error, 1)
-	go func() { _, e := a.run(ctx, ns, a.Proxy(), &invocation{failed: failed}, args...); done <- e }()
+	go func() { _, e := a.run(ctx, ns, rawProxy, &invocation{failed: failed}, args...); done <- e }()
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	for {

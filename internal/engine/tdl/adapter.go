@@ -21,6 +21,7 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/childproc"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
 )
 
@@ -34,11 +35,13 @@ var (
 )
 
 type Adapter struct {
-	cfg       config.Config
-	proxyMu   sync.RWMutex
-	proxy     string
-	versionMu sync.Mutex
-	checked   bool
+	cfg             config.Config
+	proxyMu         sync.RWMutex
+	proxy           string
+	proxyProviderMu sync.RWMutex
+	proxyProvider   proxy.Provider
+	versionMu       sync.Mutex
+	checked         bool
 }
 
 func New(cfg config.Config, proxyURL string) (*Adapter, error) {

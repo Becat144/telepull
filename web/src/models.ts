@@ -10,12 +10,169 @@ export interface TelegramStats {
 export interface Telegram {
   online: boolean; dual_session: boolean; download_online: boolean
   bound_telegram_user_id: number; proxy_url: string; proxy_has_auth?: boolean; error: string
+  proxy_mode?: ProxyMode; proxy_state?: ProxyState
   profile?: TelegramProfile; stats?: TelegramStats
 }
 export interface ConnectionTest { error?: string; direct: boolean; proxy_ok: boolean; dc_ok: boolean; rpc_ok: boolean; rtt_ms: number }
 export interface SpeedTest {
   error?: string; direct: boolean; proxy_ok: boolean; dc_ok: boolean
   rtt_ms: number; bytes: number; duration_ms: number; speed_bps: number; endpoint?: string
+}
+export type ProxyMode = 'direct' | 'external' | 'builtin'
+export type ProxyState = 'disabled' | 'starting' | 'running' | 'switching' | 'stopping' | 'backoff' | 'failed'
+export type ProxyFetchChannel = 'auto' | 'direct' | 'proxy'
+export type ProxyImportFormat = 'auto' | 'uri' | 'lines' | 'base64' | 'clash_yaml'
+
+export interface ProxyNodeSummary {
+  id: string
+  name: string
+  protocol: string
+  server: string
+  port: number
+  subscription_id: string
+  tls_enabled: boolean
+  reality_enabled: boolean
+  transport_type: string
+  removed_from_sub: boolean
+  has_auth: boolean
+  created_at: number
+  updated_at: number
+}
+export interface ProxyNodeItem extends ProxyNodeSummary {
+  active: boolean
+}
+export interface ProxyStatus {
+  mode: ProxyMode
+  revision: number
+  available: boolean
+  core_name: string
+  core_version: string
+  state: ProxyState
+  generation: number
+  active_leases: number
+  retiring_instances: number
+  restart_count: number
+  started_at: number
+  next_retry_at: number
+  active_node_id: string
+  active_node?: ProxyNodeSummary
+  external_host: string
+  external_url: string
+  external_has_auth: boolean
+  node_count: number
+  subscription_count: number
+  last_error_code: string
+  last_error_message: string
+}
+export interface ProxyModePayload {
+  mode: ProxyMode
+  proxy_url?: string
+  keep_auth?: boolean
+  active_node_id?: string
+  revision?: number
+}
+export interface ProxySpeedTestRequest {
+  proxy_url?: string
+  keep_auth?: boolean
+  check_session?: boolean
+}
+export interface ProxyNodesResponse {
+  items: ProxyNodeItem[]
+  total: number
+  active_node_id: string
+  revision: number
+}
+export interface ProxyImportIssue {
+  line: number
+  code: string
+  message: string
+}
+export interface ProxyImportRequest {
+  format: ProxyImportFormat
+  content: string
+  revision?: number
+}
+export interface ProxyImportResponse {
+  imported: number
+  duplicates: number
+  rejected: number
+  issues: ProxyImportIssue[]
+  nodes: ProxyNodeSummary[]
+  revision: number
+}
+export interface ProxySelectNodeRequest {
+  activate?: boolean
+  revision?: number
+}
+export interface ProxyNodeTestResult {
+  node_id: string
+  core_ready: boolean
+  proxy_ok: boolean
+  telegram_http_ok: boolean
+  dc_ok: boolean
+  rpc_checked: boolean
+  rpc_ok: boolean
+  rtt_ms: number
+  error_code: string
+  error_message: string
+  checked_at: number
+}
+export interface ProxyDeleteNodeResponse {
+  ok: boolean
+  deleted_id: string
+  revision: number
+}
+export interface ProxySubscriptionView {
+  id: string
+  name: string
+  host: string
+  enabled: boolean
+  fetch_mode: string
+  update_interval_hour: number
+  node_count: number
+  last_attempt_at: number
+  last_success_at: number
+  last_error_code: string
+}
+export interface ProxySubscriptionsResponse {
+  items: ProxySubscriptionView[]
+  total: number
+  revision: number
+}
+export interface ProxyCreateSubscriptionRequest {
+  name: string
+  url: string
+  fetch_channel?: ProxyFetchChannel
+  update_interval_hour?: number
+  fetch_now?: boolean
+}
+export interface ProxyCreateSubscriptionResponse {
+  subscription: ProxySubscriptionView
+  fetched: boolean
+  imported: number
+  rejected: number
+  issues: ProxyImportIssue[]
+  active_node_removed: boolean
+  fetch_error_code: string
+  fetch_error_message: string
+  revision: number
+}
+export interface ProxyRefreshSubscriptionRequest {
+  fetch_channel?: ProxyFetchChannel
+}
+export interface ProxyRefreshSubscriptionResponse {
+  subscription: ProxySubscriptionView
+  imported: number
+  rejected: number
+  issues: ProxyImportIssue[]
+  active_node_removed: boolean
+  revision: number
+}
+export interface ProxyDeleteSubscriptionResponse {
+  ok: boolean
+  deleted_id: string
+  removed_nodes: number
+  revision: number
 }
 export interface Rule {
   allow_animated: boolean; min_size_mb: number; max_size_mb: number; min_height: number
@@ -67,8 +224,45 @@ export interface RoutingPreview {
 export interface ContextTagState {
   tags: string[]; anchor_msg_id: number; anchor_date: number; expires_at: number
 }
+export interface ReorgRuleStat {
+  rule_name: string
+  category?: string
+  action: string
+  matched: number
+  renamed: number
+  refreshed: number
+  unchanged: number
+  skipped: number
+}
+export interface ReorgItemRecord {
+  task_id: number
+  source_id: number
+  source_title?: string
+  msg_id: number
+  file_name?: string
+  status: 'renamed' | 'refreshed' | 'unchanged' | 'skipped'
+  rule_name?: string
+  matched_tags?: string[]
+  effective_tags?: string[]
+  category?: string
+  media_mode?: string
+  old_path?: string
+  new_path?: string
+  reason?: string
+  metadata_updated?: boolean
+  nfo_refreshed?: boolean
+}
 export interface ReorgSummary {
-  renamed: number; refreshed: number; skipped: number; notes?: string[]
+  total: number
+  renamed: number
+  refreshed: number
+  unchanged: number
+  skipped: number
+  dry_run: boolean
+  truncated?: boolean
+  rule_stats?: ReorgRuleStat[]
+  items?: ReorgItemRecord[]
+  notes?: string[]
 }
 export interface Settings {
   limit: number; threads: number; min_free_mb: number; default_target: string
@@ -128,7 +322,10 @@ export interface Dashboard {
   sources: Pick<Source, 'id' | 'title' | 'enabled' | 'auto_watch' | 'actual_poll_lag_sec' | 'last_polled_at'>[]
   source_titles?: Record<string, string>
 }
-export interface FileRecord { id: number; peer_key: string; msg_id: number; file_size: number; final_path: string; created_at: number }
+export interface FileRecord {
+  id: number; peer_key: string; msg_id: number; file_size: number; final_path: string; created_at: number
+  matched_rule_name?: string; resolved_category?: string; matched_tags_json?: string
+}
 export interface Log { id: number; level: string; category: string; message: string; detail_json: string; created_at: number }
 export interface Directory { path: string; parent: string; items: { name: string; path: string }[] }
 

@@ -3,7 +3,7 @@
 本文档适用于在 **群晖 Synology DSM 7.0 / 7.1 / 7.2 及以上系统** 上通过 **套件中心原生安装包（`.spk`）** 部署和使用「TG 视频下载器」。
 
 > **核心特性**
-> - **免 Docker、零运行时依赖**：Go 后端与 Vue 3 管理台编译为单一静态程序，内置 `iyear/tdl v0.20.4`，低配 ARM 群晖（如 J 系列 / Value 系列）与 x86 Plus 系列均可原生流畅运行。
+> - **免 Docker、零运行时依赖**：Go 后端与 Vue 3 管理台编译为单一静态程序，内置 `iyear/tdl v0.20.4`；标准包另附带独立代理核心 `SagerNet/sing-box v1.14.11`（仅在本地回环提供 SOCKS5，无需 root / TUN 权限），低配 ARM 群晖（如 J 系列 / Value 系列）与 x86 Plus 系列均可原生流畅运行。
 > - **免申请 `api_id` / `api_hash`**：直接使用个人 Telegram 手机端扫码授权。
 > - **符合 DSM 7 非 `root` 安全规范**：套件全程以群晖专属低权限系统内部账号 `sc-tg-syno-dl` 运行，仅能访问你明确授权的共享文件夹。
 > - **智能分流与媒体库刮削**：支持订阅级 `#标签` 白名单过滤、跨共享目录投递、收藏夹 `#标签` 遥控器、单链接随手下，自动输出本地 `.nfo` 与封面海报，无缝对接 Jellyfin / Emby / Plex / Kodi / Video Station。
@@ -104,7 +104,9 @@
 
 1. 通过浏览器打开反向代理 HTTPS 地址（或局域网 `http://群晖IP:18880/`），输入安装向导设置的 **管理员密码** 登录。
 2. **检查网络与代理**：
-   - 进入 **「系统设置 → 网络与代理」**，填入 SOCKS5 / HTTP(S) 代理（支持用户名与密码加密存储，密码保存后不会回显）。
+   - 进入 **「系统设置 → 网络与代理」**，可在 **外部代理** 与 **内置代理** 两种模式间切换：
+     - 外部代理：填入 SOCKS5 / HTTP(S) 代理（支持用户名与密码加密存储，密码保存后不会回显）。
+     - 内置代理（标准包自带 `bin/sing-box`）：支持导入 **VLESS / VMess / Trojan / Shadowsocks (SS) / Hysteria2 / SOCKS / HTTP** 节点链接及 **Base64 订阅**，由主服务通过独立子进程启动并在本地回环提供认证 SOCKS5，无需额外开放群晖防火墙端口。若使用不含 `bin/sing-box` 的 Lite 轻量包，可通过 `SING_BOX_BIN` 环境变量指向受信任的 `sing-box` 可执行文件。
    - 点击 **「测试连通性」** 与 **「代理测速」**，确认 Telegram 数据中心握手与延迟正常后点击 **「保存」**。
 3. **扫码登录 Telegram（默认仅需 1 次）**：
    - 进入 **「系统设置 → Telegram 账号」**，点击 **「二维码登录」**（也支持手机号验证码登录，或上传未设本地锁屏密码的 Telegram Desktop `tdata` 目录）。
@@ -178,7 +180,7 @@
 ### 8.1 套件目录结构说明
 | 用途 | 群晖路径 | 说明 |
 | --- | --- | --- |
-| 程序安装目录 | `/var/packages/tg-syno-dl/target` | 存放 `bin/tg-fnos-dl`、`bin/tdl`、`ui/` 与开源许可证（只读） |
+| 程序安装目录 | `/var/packages/tg-syno-dl/target` | 存放 `bin/tg-fnos-dl`、`bin/tdl`、`bin/sing-box`（标准包）、`ui/` 与开源许可证（只读） |
 | 私有数据根目录 | `/var/packages/tg-syno-dl/var/state` | 存放 `db/app.db`、`secret.key`、`tdl_home/`（Telegram 会话）、`logs/app.log` |
 | 运行账号 | `sc-tg-syno-dl` | DSM 7 自动创建的低权限系统内部账号 |
 
@@ -233,18 +235,23 @@ SERVICE_PORT=18881
 # 同时构建 x86_64 与 arm64 群晖安装包
 powershell -ExecutionPolicy Bypass -File scripts/build-spk.ps1 -Arch all
 
-# 仅构建指定架构或指定离线 tdl 缓存目录
-powershell -ExecutionPolicy Bypass -File scripts/build-spk.ps1 -Arch x86_64 -Version 2.0.0 -Build 0001
+# 离线构建或指定缓存目录 / 本地 sing-box 二进制 / Lite 轻量包
+powershell -ExecutionPolicy Bypass -File scripts/build-spk.ps1 -Arch x86_64 -Version 2.0.0 -Build 0001 -CacheDir D:\proxy-cache -Offline
+powershell -ExecutionPolicy Bypass -File scripts/build-spk.ps1 -Arch arm64 -Lite
 ```
 
 ### Linux / macOS Bash
 ```bash
 bash scripts/build-spk.sh --arch all
-bash scripts/build-spk.sh --arch arm64 --version 2.0.0 --build 0001
+bash scripts/build-spk.sh --arch arm64 --version 2.0.0 --build 0001 --cache-dir /opt/proxy-cache --offline
+bash scripts/build-spk.sh --arch x86_64 --sing-box-bin /opt/bin/sing-box
+bash scripts/build-spk.sh --arch all --without-sing-box
 ```
 
-- 构建脚本会自动执行前端 TypeScript 类型检查与 Vite 打包、静态交叉编译 Linux `amd64` / `arm64` 二进制、校验 `iyear/tdl v0.20.4` 官方发行包 SHA-256（缓存于 `dist/tdl-cache/v0.20.4/`）、生成多分辨率 DSM 图标，并自检外层非压缩 tar 结构、MD5 `checksum` 与 Linux `0755` 执行权限位。
+- 构建脚本会自动执行前端 TypeScript 类型检查与 Vite 打包、静态交叉编译 Linux `amd64` / `arm64` 二进制、通过公共模块 `scripts/binary_assets.py` 与清单 `scripts/third_party_assets.json` 校验 `iyear/tdl v0.20.4`（`dist/tdl-cache/v0.20.4/`）与 `SagerNet/sing-box v1.14.11`（`dist/proxy-cache/sing-box/1.14.11/`）官方发行包 SHA-256 及 ELF 架构头、生成多分辨率 DSM 图标，并自检外层非压缩 tar 结构、MD5 `checksum` 与 Linux `0755` 执行权限位。
+- 新增可选参数：`--sing-box-bin`（本地二进制覆盖，需配合单一 `--arch`）、`--without-sing-box` / `--lite`（生成不含 `bin/sing-box` 的 `-lite.spk` 轻量包）、`--cache-dir` / `--proxy-cache-dir`（`sing-box` 缓存目录）、`--offline`（禁止联网）。
+- 启动脚本 `scripts/start-stop-status` 会在 `bin/sing-box` 存在且可执行时自动导出 `SING_BOX_BIN`，并兼容 Lite 包与外部自定义 `SING_BOX_BIN`。
 - 输出产物：
   - `dist/tg-syno-dl-2.0.0-x86_64.spk`
-  - `dist/tg-syno-dl-2.0.0-arm64.spk`
-- 安装包附带未经修改的 `iyear/tdl v0.20.4`（适用 GNU AGPL v3），对外再分发 `.spk` 时请遵守[根目录 README 中的第三方开源许可说明](../README.md#第三方开源许可)。
+  - `dist/tg-syno-dl-2.0.0-arm64.spk`（轻量包为 `-lite.spk`）
+- 安装包附带未经修改的 `iyear/tdl v0.20.4`（GNU AGPL v3）与标准包附带的 `SagerNet/sing-box v1.14.11`（GNU GPL v3 or later，附名称与关联使用限制声明），对外再分发 `.spk` 时请遵守[根目录 README 中的第三方开源许可说明](../README.md#第三方开源许可)与 `spk/LICENSE`。

@@ -20,6 +20,7 @@ type Poller struct {
 	AllowedRoots  []string
 	Now           func() time.Time
 	OnError       func(int64, error)
+	ProxyReady    func() bool
 	mu            sync.Mutex
 	lag           map[int64]int64
 	cancel        context.CancelFunc
@@ -175,6 +176,15 @@ func (p *Poller) Start(parent context.Context) {
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		for ctx.Err() == nil {
+			if p.ProxyReady != nil && !p.ProxyReady() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-p.wake:
+				case <-tick.C:
+				}
+				continue
+			}
 			sources, e := p.DB.Sources()
 			if e != nil && p.OnError != nil {
 				p.OnError(0, e)

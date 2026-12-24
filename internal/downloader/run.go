@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
@@ -91,7 +92,7 @@ func (d *Downloader) monitor(ctx context.Context, r engine.DownloadBatchRequest,
 func (d *Downloader) RunOnce(ctx context.Context) error {
 	d.run.Lock()
 	defer d.run.Unlock()
-	if d.paused.Load() {
+	if d.paused.Load() || (d.ProxyReady != nil && !d.ProxyReady()) {
 		return nil
 	}
 	r, e := d.claim(ctx)
@@ -207,6 +208,8 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 			b.InterruptedReason = "storage_unavailable"
 		} else if reason.Load() == 1 {
 			b.InterruptedReason = "disk_low"
+		} else if errors.Is(runErr, proxy.ErrProxyUnavailable) || errors.Is(result, proxy.ErrProxyUnavailable) {
+			b.InterruptedReason = "proxy_unavailable"
 		}
 	}
 	e = d.DB.Write(ctx, func(tx *store.Tx) error { return tx.SaveBatch(&b) })
@@ -234,6 +237,8 @@ func (d *Downloader) unfinished(ctx context.Context, a store.Task, cause error, 
 			return tx.Pause(f, "user")
 		case errors.Is(cause, errUnavailable):
 			return tx.Pause(f, "storage_unavailable")
+		case errors.Is(cause, proxy.ErrProxyUnavailable):
+			return tx.RequeueInterrupted(f)
 		case errors.Is(cause, engine.ErrOffline):
 			return tx.Pause(f, "auth_expired")
 		case errors.Is(cause, syscall.ENOSPC):

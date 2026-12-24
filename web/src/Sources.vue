@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ask } from './confirm'
 import { computed, onMounted, ref, watch } from 'vue'
-import { Bookmark, ChevronRight, FolderSync, Hash, History, Pencil, Plus, Radio, RefreshCw, Search, Trash2 } from 'lucide-vue-next'
+import { Bookmark, ChevronRight, Hash, History, Pencil, Plus, Radio, RefreshCw, Search, Trash2 } from 'lucide-vue-next'
 import { api, duration, notify, onPush, post, query, refresh, repeat, run, usePage, when } from './api'
 import {
   defaultRoutingConfig, layouts,
@@ -13,6 +13,7 @@ import Directory from './Directory.vue'
 import Layout from './Layout.vue'
 import Rules from './Rules.vue'
 import RoutingRules from './RoutingRules.vue'
+import ReorgDialog from './ReorgDialog.vue'
 
 const list = ref<Source[]>([])
 const search = ref('')
@@ -30,7 +31,6 @@ const poster = ref<File>()
 const busy = ref(false)
 const defaults = ref<Settings>()
 const reorgPreview = ref<{ sourceId: number; summary: ReorgSummary }>()
-const reorgModal = ref<HTMLDialogElement>()
 
 async function update() {
   list.value = (await api<Page<Source>>('sources')).items || []
@@ -124,20 +124,19 @@ async function previewSourceReorg() {
     await update()
     const summary = await post<ReorgSummary>('archive/reorg', { dry_run: true, source_id: sid })
     reorgPreview.value = { sourceId: sid, summary }
-    reorgModal.value?.showModal()
   })
   busy.value = false
 }
 
 async function executeSourceReorg() {
   const target = reorgPreview.value
-  reorgModal.value?.close()
   if (!target || busy.value) return
   busy.value = true
   await run(async () => {
     const res = await post<ReorgSummary>('archive/reorg', { dry_run: false, source_id: target.sourceId })
+    reorgPreview.value = { sourceId: target.sourceId, summary: res }
     await refresh()
-    notify(`订阅整理完成：移动 ${res.renamed} 项，刷新 NFO ${res.refreshed} 项，跳过 ${res.skipped} 项`)
+    notify(`订阅整理完成：移动 ${res.renamed} 项，刷新 ${res.refreshed} 项，跳过 ${res.skipped} 项`)
   })
   busy.value = false
 }
@@ -147,9 +146,13 @@ async function remove(s: Source) {
     void change(() => api('sources/' + s.id, 'DELETE'), '订阅已移除')
   }
 }
+
+function closeReorgOnBackdrop() {
+  reorgPreview.value = undefined
+}
 </script>
 <template>
-  <div class="stack">
+  <div class="stack page-view">
     <div class="page-head">
       <div>
         <span class="eyebrow">飞牛应用 · 自动监听与 #标签 分流</span>
@@ -208,7 +211,6 @@ async function remove(s: Source) {
         <button v-if="!search" class="primary" @click="add"><Plus />添加第一个订阅源</button>
       </div>
     </section>
-  </div>
 
   <Drawer v-if="picker" title="选择 Telegram 对话" @close="picker = false">
     <div class="toolbar">
@@ -272,19 +274,12 @@ async function remove(s: Source) {
     </template>
   </Drawer>
 
-  <dialog ref="reorgModal" class="two-factor" aria-label="确认整理存量文件" @cancel.prevent="reorgModal?.close()">
-    <div v-if="reorgPreview" class="stack">
-      <h2 class="heading-with-icon"><FolderSync />存量视频分类整理预览</h2>
-      <p>
-        预计移动重命名 <strong>{{ reorgPreview.summary.renamed }}</strong> 个已归档视频，跳过 {{ reorgPreview.summary.skipped }} 项（不会重新下载消耗流量）。
-      </p>
-      <div v-if="reorgPreview.summary.notes?.length" class="inset stack tight" style="max-height:200px;overflow:auto">
-        <code v-for="(line, idx) in reorgPreview.summary.notes" :key="idx" class="path-line">{{ line }}</code>
-      </div>
-      <div class="row end">
-        <button type="button" @click="reorgModal?.close()">关闭</button>
-        <button class="primary" type="button" :disabled="busy" @click="executeSourceReorg">确认执行整理</button>
-      </div>
-    </div>
-  </dialog>
+  <ReorgDialog
+    :summary="reorgPreview?.summary"
+    title="存量视频分类整理"
+    :busy="busy"
+    @confirm="executeSourceReorg"
+    @close="closeReorgOnBackdrop"
+  />
+  </div>
 </template>

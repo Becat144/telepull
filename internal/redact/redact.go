@@ -11,15 +11,16 @@ import (
 )
 
 const mask = "[REDACTED]"
-const fields = `(?:password(?:[_.-]?hash)?|passwd|passphrase|passcode|pwd|2fa|two[_.-]?factor|otp|(?:login|phone|verification|auth|sms)[_.-]?code|phone(?:[_.-]?number)?|mobile|jwt|cookies?|authorization|token|session(?:[_.-]?(?:id|string))?|secret|(?:auth|api|private|secret|session|encryption)[_.-]?key|api[_.-]?hash|验证码|手机号|密码|密钥|口令)`
+const fields = `(?:password(?:[_.-]?hash)?|passwd|passphrase|passcode|pwd|2fa|two[_.-]?factor|otp|uuid|(?:login|phone|verification|auth|sms)[_.-]?code|phone(?:[_.-]?number)?|mobile|jwt|cookies?|authorization|token|session(?:[_.-]?(?:id|string))?|secret|(?:auth|api|private|secret|session|encryption|reality|public)[_.-]?key|api[_.-]?hash|short[_.-]?id|subscription[_.-]?url|sub[_.-]?url|proxy[_.-]?(?:url|uri|link|password|passwd|pwd|auth|token|user|username)|node[_.-]?uri|share[_.-]?link|验证码|手机号|密码|密钥|口令)`
 
 var (
 	privateKey  = regexp.MustCompile(`(?i)(?:` + fields + `|(?:^|[_.-])(?:key|code))$`)
+	proxyShare  = regexp.MustCompile(`(?i)\b((?:vless|vmess|trojan|ss|hysteria2|hy2|anytls)://)[^\s"'<>)\]}]+`)
 	credentials = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
 	botURLToken = regexp.MustCompile(`(?i)(/bot)[0-9]{5,16}:[A-Za-z0-9_-]{16,}`)
 	jwtToken    = regexp.MustCompile(`\beyJ[\w-]+\.[\w-]+\.[\w-]*`)
 	phone       = regexp.MustCompile(`(?:\+\d|\b1[3-9])(?:[ ().-]*\d){8,14}\b`)
-	header      = regexp.MustCompile(`(?im)\b((?:set-)?cookie|authorization)\s*[:=][^\r\n]*`)
+	header      = regexp.MustCompile(`(?im)\b((?:set-)?cookie|authorization|proxy-authorization)\s*[:=][^\r\n]*`)
 	named       = regexp.MustCompile(`(?i)((?:` + fields + `|\b(?:code|key))["']?[ \t]*(?:[:=：]|为[:：]?|\bis\b|[ \t])[ \t]*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n]+)`)
 )
 
@@ -36,6 +37,7 @@ func RedactString(s string) string {
 			return string(b)
 		}
 	}
+	s = proxyShare.ReplaceAllString(s, "${1}"+mask)
 	s = credentials.ReplaceAllString(s, "${1}"+mask+"@")
 	s = botURLToken.ReplaceAllString(s, "${1}"+mask)
 	s = header.ReplaceAllString(s, "${1}: "+mask)

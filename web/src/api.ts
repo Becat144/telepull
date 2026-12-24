@@ -171,6 +171,26 @@ export function bytes(n = 0) {
   const i = Math.min(4, Math.floor(Math.log(n) / Math.log(1024)))
   return Number((n / 1024 ** i).toFixed(2)) + ' ' + ['B','KB','MB','GB','TB'][i]
 }
+export function bytesFixed(n = 0) {
+  if (n <= 0) return '0 B'
+  if (n < 1024) return Math.round(n) + ' B'
+  const i = Math.min(4, Math.floor(Math.log(n) / Math.log(1024)))
+  const v = n / 1024 ** i
+  const digits = i <= 1 ? 1 : (v >= 100 ? 1 : 2)
+  return v.toFixed(digits) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i]
+}
+export function rateParts(bps = 0): [string, string] {
+  if (!bps || bps <= 0) return ['0.00', 'KB/s']
+  if (bps < 1024) return [String(Math.round(bps)), 'B/s']
+  const i = Math.min(4, Math.floor(Math.log(bps) / Math.log(1024)))
+  const v = bps / 1024 ** i
+  const num = v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)
+  return [num, ['B/s', 'KB/s', 'MB/s', 'GB/s', 'TB/s'][i]]
+}
+export function rate(bps = 0) {
+  const [num, unit] = rateParts(bps)
+  return `${num} ${unit}`
+}
 export function duration(n = 0) {
   if (n >= 3600) return Math.floor(n/3600) + ' 小时 ' + Math.floor(n%3600/60) + ' 分'
   return n >= 60 ? Math.floor(n/60) + ' 分 ' + Math.round(n%60) + ' 秒' : Math.round(n) + ' 秒'

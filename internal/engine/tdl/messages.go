@@ -17,7 +17,12 @@ import (
 )
 
 func (a *Adapter) ProbeAuth(ctx context.Context, ns string) (engine.AccountInfo, error) {
-	return a.probe(ctx, ns, a.Proxy())
+	rawProxy, release, err := a.acquireProxy(ctx)
+	if err != nil {
+		return engine.AccountInfo{}, err
+	}
+	defer release()
+	return a.probe(ctx, ns, rawProxy)
 }
 
 func (a *Adapter) probe(ctx context.Context, ns, proxy string) (engine.AccountInfo, error) {
@@ -36,7 +41,12 @@ func (a *Adapter) probe(ctx context.Context, ns, proxy string) (engine.AccountIn
 func (a *Adapter) ListDialogs(ctx context.Context, ns string) ([]engine.Dialog, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	b, err := a.run(ctx, ns, a.Proxy(), nil, "chat", "ls", "-o", "json")
+	rawProxy, release, err := a.acquireProxy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	b, err := a.run(ctx, ns, rawProxy, nil, "chat", "ls", "-o", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -119,6 +129,15 @@ func (a *Adapter) ExportMessages(ctx context.Context, ns string, r engine.Export
 }
 
 func (a *Adapter) exportMessages(ctx context.Context, ns string, r engine.ExportRequest, numeric bool) (engine.ExportResult, error) {
+	rawProxy, release, err := a.acquireProxy(ctx)
+	if err != nil {
+		return engine.ExportResult{}, err
+	}
+	defer release()
+	return a.exportMessagesWithProxy(ctx, ns, rawProxy, r, numeric)
+}
+
+func (a *Adapter) exportMessagesWithProxy(ctx context.Context, ns, rawProxy string, r engine.ExportRequest, numeric bool) (engine.ExportResult, error) {
 	var result engine.ExportResult
 	kind, expected, err := engine.ParsePeerKey(r.PeerKey)
 	if err != nil {
@@ -142,7 +161,7 @@ func (a *Adapter) exportMessages(ctx context.Context, ns string, r engine.Export
 	}
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	raw, err := a.export(ctx, ns, a.Proxy(), args)
+	raw, err := a.export(ctx, ns, rawProxy, args)
 	if err != nil {
 		return result, err
 	}

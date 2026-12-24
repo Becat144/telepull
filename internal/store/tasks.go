@@ -352,8 +352,25 @@ func (s *Store) CompletedTasksBySource(sourceID int64) ([]Task, error) {
 	return rows, s.reader.Select(&rows, "SELECT * FROM download_tasks WHERE status='completed' AND source_id=? ORDER BY id", sourceID)
 }
 
+// ArchivedRoutingUpdate 描述离线整理后需要同步写入任务记录的路由与规则元数据。
+type ArchivedRoutingUpdate struct {
+	ResolvedTargetDir string
+	ResolvedMediaMode string
+	ResolvedCategory  string
+	ResolvedTemplate  string
+	MatchedRuleName   string
+	NFOGenresJSON     string
+	MatchedTagsJSON   string
+	ExtraTagsJSON     string
+}
+
 // UpdateArchivedPath 在离线重命名整理后同步更新任务记录与去重索引中的归档路径。
 func (tx *Tx) UpdateArchivedPath(id int64, oldPath, newPath string) error {
+	return tx.UpdateArchivedRouting(id, oldPath, newPath, nil)
+}
+
+// UpdateArchivedRouting 在离线重命名或原位刷新后同步更新归档路径、去重索引及命中的路由规则元数据。
+func (tx *Tx) UpdateArchivedRouting(id int64, oldPath, newPath string, meta *ArchivedRoutingUpdate) error {
 	if newPath == "" {
 		return errors.New("归档路径为空")
 	}
@@ -364,8 +381,27 @@ func (tx *Tx) UpdateArchivedPath(id int64, oldPath, newPath string) error {
 	if a.Status != "completed" || a.FinalPath != oldPath {
 		return ErrStale
 	}
-	if err := changed(tx.db.Exec("UPDATE download_tasks SET final_path=?,intended_final_path=? WHERE id=? AND status='completed' AND final_path=?", newPath, newPath, id, oldPath)); err != nil {
-		return err
+	if meta != nil {
+		if err := changed(tx.db.Exec(
+			`UPDATE download_tasks SET
+				final_path=?,intended_final_path=?,
+				resolved_target_dir=?,resolved_media_mode=?,resolved_category=?,resolved_template=?,
+				matched_rule_name=?,nfo_genres_json=?,matched_tags_json=?,extra_tags_json=?
+			 WHERE id=? AND status='completed' AND final_path=?`,
+			newPath, newPath,
+			meta.ResolvedTargetDir, meta.ResolvedMediaMode, meta.ResolvedCategory, meta.ResolvedTemplate,
+			meta.MatchedRuleName, meta.NFOGenresJSON, meta.MatchedTagsJSON, meta.ExtraTagsJSON,
+			id, oldPath,
+		)); err != nil {
+			return err
+		}
+	} else if newPath != oldPath {
+		if err := changed(tx.db.Exec("UPDATE download_tasks SET final_path=?,intended_final_path=? WHERE id=? AND status='completed' AND final_path=?", newPath, newPath, id, oldPath)); err != nil {
+			return err
+		}
 	}
-	return tx.exec("UPDATE downloaded_index SET final_path=? WHERE account_id=? AND peer_key=? AND msg_id=?", newPath, a.AccountID, a.PeerKey, a.MsgID)
+	if newPath != oldPath {
+		return tx.exec("UPDATE downloaded_index SET final_path=? WHERE account_id=? AND peer_key=? AND msg_id=?", newPath, a.AccountID, a.PeerKey, a.MsgID)
+	}
+	return nil
 }

@@ -33,6 +33,16 @@ func TestString(t *testing.T) {
 		{"云密码为：secret", "secret"},
 		{"TDL_SESSION=secret;session_key=secret", "secret"},
 		{"{\"secret_key\":\"one two\",\"ok\":true}", "two"},
+		{"vless://11111111-2222-3333-4444-555555555555@example.com:443?pbk=REALITY_PUB_KEY&sid=deadbeef#HK", "11111111-2222"},
+		{"vmess://eyJhZGQiOiJleGFtcGxlLmNvbSIsImlkIjoic2VjcmV0LXV1aWQifQ==", "eyJhZGQi"},
+		{"trojan://my-trojan-pass@example.com:443?sni=example.com#SG", "my-trojan-pass"},
+		{"ss://YWVzLTI1Ni1nY206c3MtcGFzcw==@example.com:8388#JP", "YWVzLTI1Ni1nY20"},
+		{"hysteria2://hy2-secret-pwd@example.com:443?sni=example.com#US", "hy2-secret-pwd"},
+		{"hy2://hy2-short-pwd@example.com:443#US", "hy2-short-pwd"},
+		{"Proxy-Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"},
+		{"{\"proxy_url\":\"socks5://user:pass@127.0.0.1:1080\",\"ok\":true}", "pass"},
+		{"{\"subscription_url\":\"https://sub.example.com/?token=abc123\",\"uuid\":\"1111-2222\"}", "abc123"},
+		{"reality_key=super_reality_public_key", "super_reality_public_key"},
 	} {
 		if got := RedactString(tc[0]); strings.Contains(got, tc[1]) {
 			t.Errorf("未脱敏 %q", got)

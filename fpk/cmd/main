@@ -51,6 +51,9 @@ start() {
     sockfile="$TRIM_PKGVAR/app.sock"
     export TRIM_PKGVAR
     export APP_ENV=production TDL_BIN="$TRIM_APPDEST/bin/tdl"
+    if [[ -z ${SING_BOX_BIN:-} && -x "${TRIM_APPDEST}/bin/sing-box" ]]; then
+        export SING_BOX_BIN="${TRIM_APPDEST}/bin/sing-box"
+    fi
     export TRIM_SERVICE_PORT="${TRIM_SERVICE_PORT:-18880}"
     export TRIM_GATEWAY_SOCKET="$sockfile"
     export TRIM_GATEWAY_PREFIX="/app/tg-fnos-dl"

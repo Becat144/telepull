@@ -1,0 +1,50 @@
+{
+  "tdl": {
+    "version": "v0.20.4",
+    "repository": "iyear/tdl",
+    "license": "AGPL-3.0-only",
+    "release_url": "https://github.com/iyear/tdl/releases/tag/v0.20.4",
+    "source_archive_url": "https://github.com/iyear/tdl/archive/refs/tags/v0.20.4.tar.gz",
+    "binary_name": "tdl",
+    "assets": {
+      "linux-amd64": {
+        "filename": "tdl_Linux_64bit.tar.gz",
+        "url": "https://github.com/iyear/tdl/releases/download/v0.20.4/tdl_Linux_64bit.tar.gz",
+        "archive_member": "tdl",
+        "sha256": "be251adca3ff96c14fd0417f179e9ff119b8073ed3b3c0ac6fe43ec05ebbda77",
+        "elf_machine": 62
+      },
+      "linux-arm64": {
+        "filename": "tdl_Linux_arm64.tar.gz",
+        "url": "https://github.com/iyear/tdl/releases/download/v0.20.4/tdl_Linux_arm64.tar.gz",
+        "archive_member": "tdl",
+        "sha256": "d51f9f5d018a5dde6e208dbf27f61439aec30fc61b349e1363af5a3a576ec357",
+        "elf_machine": 183
+      }
+    }
+  },
+  "sing-box": {
+    "version": "1.14.11",
+    "repository": "SagerNet/sing-box",
+    "license": "GPL-3.0-or-later WITH Name-and-Association-Restriction",
+    "release_url": "https://github.com/SagerNet/sing-box/releases/tag/v1.14.11",
+    "source_archive_url": "https://github.com/SagerNet/sing-box/archive/refs/tags/v1.14.11.tar.gz",
+    "binary_name": "sing-box",
+    "assets": {
+      "linux-amd64": {
+        "filename": "sing-box-1.14.11-linux-amd64.tar.gz",
+        "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-linux-amd64.tar.gz",
+        "archive_member": "sing-box-1.14.11-linux-amd64/sing-box",
+        "sha256": "4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec",
+        "elf_machine": 62
+      },
+      "linux-arm64": {
+        "filename": "sing-box-1.14.11-linux-arm64.tar.gz",
+        "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-linux-arm64.tar.gz",
+        "archive_member": "sing-box-1.14.11-linux-arm64/sing-box",
+        "sha256": "ec4d676f4f92b6f75065eb9b8e5ea9a3f4181d0624ba1517b5bebd4409bf4182",
+        "elf_machine": 183
+      }
+    }
+  }
+}

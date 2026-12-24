@@ -3,9 +3,9 @@ package server
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os/exec"
 	"strconv"
@@ -17,6 +17,7 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine/tdl"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/media"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/ruleengine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
@@ -50,13 +51,23 @@ func SaveProxy(ctx context.Context, db *store.Store, key []byte, raw string) err
 	if e := tdl.ValidateProxy(raw); e != nil {
 		return e
 	}
-	b, e := config.Encrypt(key, []byte(raw))
-	if e != nil {
-		return e
+	state, err := proxy.LoadState(db, key)
+	if err != nil {
+		state = proxy.StoredState{
+			Profile: proxy.DefaultProfile(),
+			Catalog: proxy.DefaultCatalog(),
+		}
 	}
-	return db.Write(ctx, func(tx *store.Tx) error {
-		return tx.SaveSetting(store.Setting{Key: "proxy_url", Encrypted: true, Value: base64.StdEncoding.EncodeToString(b)})
-	})
+	next := state.Profile
+	if raw == "" {
+		next.Mode = proxy.ModeDirect
+		next.ExternalURL = ""
+	} else {
+		next.Mode = proxy.ModeExternal
+		next.ExternalURL = raw
+	}
+	next.Revision++
+	return proxy.SaveState(ctx, db, key, next, state.Catalog)
 }
 
 func (s *Server) setProxy(raw string) error {
@@ -87,7 +98,7 @@ func (s *Server) loadSettings() error {
 		LargeFileMB:     300,
 		FrameAncestors:  []string{},
 	}
-	for _, key := range []string{"web_settings", "dual_session_enabled", "download_paused", "download_resume_at", "proxy_url"} {
+	for _, key := range []string{"web_settings", "dual_session_enabled", "download_paused", "download_resume_at"} {
 		row, e := s.db.Setting(key)
 		if errors.Is(e, sql.ErrNoRows) {
 			continue
@@ -122,23 +133,29 @@ func (s *Server) loadSettings() error {
 			if ts, err := strconv.ParseInt(row.Value, 10, 64); err == nil && ts > 0 {
 				s.resumeAt.Store(ts)
 			}
-		case "proxy_url":
-			if !row.Encrypted {
-				return errors.New("禁止加载未加密的代理配置")
-			}
-			b, e := base64.StdEncoding.DecodeString(row.Value)
-			if e != nil {
+		}
+	}
+	if s.proxyMgr != nil {
+		if s.proxyProf.Mode == proxy.ModeExternal {
+			if e := s.setProxy(s.proxyProf.ExternalURL); e != nil {
 				return e
 			}
-			raw, e := config.Decrypt(s.cfg.SecretKey, b)
-			if e != nil {
+		} else {
+			_ = s.setProxy("")
+		}
+	} else {
+		state, e := proxy.LoadState(s.db, s.cfg.SecretKey)
+		if e != nil {
+			return e
+		}
+		s.proxyProf = state.Profile
+		s.proxyCat = state.Catalog
+		if state.Profile.Mode == proxy.ModeExternal {
+			if e := s.setProxy(state.Profile.ExternalURL); e != nil {
 				return e
 			}
-			e = s.setProxy(string(raw))
-			clear(raw)
-			if e != nil {
-				return e
-			}
+		} else {
+			_ = s.setProxy("")
 		}
 	}
 	h, e := s.frameHandler(s.settings)
@@ -293,5 +310,99 @@ func (s *Server) reorgArchive(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
+	if !req.DryRun {
+		s.recordReorgAudit(r.Context(), req.SourceID, res)
+	}
 	respond(w, res, nil)
+}
+
+func (s *Server) discoverArchiveTags(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SourceID int64 `json:"source_id"`
+	}
+	if r.ContentLength != 0 {
+		if e := decode(r, &req); e != nil {
+			fail(w, 400, e)
+			return
+		}
+	}
+	if req.SourceID < 0 {
+		fail(w, 400, errors.New("来源编号无效"))
+		return
+	}
+	tasks, err := s.db.CompletedTasksBySource(req.SourceID)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	raw := make([]ruleengine.RawMessage, 0, len(tasks))
+	var taggedCount, untaggedCount int
+	for _, a := range tasks {
+		size := a.VerifiedSize
+		if size <= 0 {
+			size = a.FileSize
+		}
+		m := ruleengine.RawMessage{
+			MsgID:       a.MsgID,
+			Caption:     a.Caption,
+			FileName:    a.FileName,
+			Date:        a.MsgDate,
+			Size:        size,
+			DurationSec: a.DurationSec,
+			Width:       int(a.Width),
+			Height:      int(a.Height),
+			MIMEType:    a.MIMEType,
+			Video:       true,
+		}
+		if len(m.Hashtags()) > 0 {
+			taggedCount++
+		} else {
+			untaggedCount++
+		}
+		raw = append(raw, m)
+	}
+	tags := ruleengine.DiscoverTags(raw, 60)
+	if tags == nil {
+		tags = []ruleengine.DiscoveredTag{}
+	}
+	respond(w, M{
+		"scanned":  len(tasks),
+		"tagged":   taggedCount,
+		"untagged": untaggedCount,
+		"tags":     tags,
+	}, nil)
+}
+
+func (s *Server) recordReorgAudit(ctx context.Context, sourceID int64, res media.ReorgSummary) {
+	scope := "全局"
+	var srcPtr *int64
+	if sourceID > 0 {
+		scope = fmt.Sprintf("订阅 #%d", sourceID)
+		srcPtr = &sourceID
+		if src, err := s.db.Source(sourceID); err == nil && src.Title != "" {
+			scope = fmt.Sprintf("订阅「%s」", src.Title)
+		}
+	}
+	detail, _ := json.Marshal(map[string]any{
+		"source_id":  sourceID,
+		"total":      res.Total,
+		"renamed":    res.Renamed,
+		"refreshed":  res.Refreshed,
+		"unchanged":  res.Unchanged,
+		"skipped":    res.Skipped,
+		"truncated":  res.Truncated,
+		"rule_stats": res.RuleStats,
+		"items":      res.Items,
+	})
+	msg := fmt.Sprintf("%s已下载文件整理完成：共扫描 %d 项，移动 %d 项，刷新 %d 项，跳过 %d 项",
+		scope, res.Total, res.Renamed, res.Refreshed, res.Skipped)
+	_ = s.db.Write(ctx, func(tx *store.Tx) error {
+		return tx.Audit(store.AuditLog{
+			Level:      "info",
+			Category:   "reorg",
+			SourceID:   srcPtr,
+			Message:    msg,
+			DetailJSON: string(detail),
+		})
+	})
 }

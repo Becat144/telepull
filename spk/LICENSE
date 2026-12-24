@@ -4,7 +4,7 @@ TG 视频下载器 (tg-syno-dl) 群晖 DSM 7 安装说明与开源许可声明
 本套件用于同步个人有权访问和保存的 Telegram 频道、群组与收藏夹视频，无需申请 Telegram api_id / api_hash，采用本地单管理员登录与专属低权限系统内部账号 (sc-tg-syno-dl) 运行。
 请遵守所在地法律法规与版权要求，勿将 Web 管理端口（默认 TCP 18880）在无访问控制的情况下直接暴露至公网，推荐配合群晖内置 HTTPS 反向代理访问。
 
-2. 第三方开源组件许可 (GNU AGPL v3)
+2. 第三方开源组件许可：iyear/tdl v0.20.4 (GNU AGPL v3)
 本安装包按架构随附未经修改的第三方命令行组件 iyear/tdl v0.20.4（安装后位于 /var/packages/tg-syno-dl/target/bin/tdl，由主服务通过独立子进程调用）。
 iyear/tdl 适用 GNU Affero General Public License v3.0 (GNU AGPL v3)：
 - 官方发布页：https://github.com/iyear/tdl/releases/tag/v0.20.4
@@ -12,3 +12,14 @@ iyear/tdl 适用 GNU Affero General Public License v3.0 (GNU AGPL v3)：
 - 完整许可证正文与 SHA-256 校验说明随包安装于：
   /var/packages/tg-syno-dl/target/THIRD_PARTY_LICENSES/tdl-LICENSE
   /var/packages/tg-syno-dl/target/THIRD_PARTY_LICENSES/NOTICE.txt
+
+3. 第三方开源组件许可：SagerNet/sing-box v1.14.11 (GNU GPL v3 or later)
+标准安装包（非 --without-sing-box / --lite 轻量包）按架构随附未经修改的独立代理核心 SagerNet/sing-box v1.14.11（安装后位于 /var/packages/tg-syno-dl/target/bin/sing-box，仅在本地回环通过标准 SOCKS5 协议被主服务和 tdl 调用，不进行源码静态链接）。
+SagerNet/sing-box 适用 GNU General Public License v3.0 or later，并附名称与关联使用限制声明（Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>）：
+- 官方发布页：https://github.com/SagerNet/sing-box/releases/tag/v1.14.11
+- 对应版本源码：https://github.com/SagerNet/sing-box/tree/v1.14.11
+- 完整许可证正文、上游限制声明与 SHA-256 校验说明随包安装于：
+  /var/packages/tg-syno-dl/target/THIRD_PARTY_LICENSES/sing-box-LICENSE
+  /var/packages/tg-syno-dl/target/THIRD_PARTY_LICENSES/GPL-3.0.txt
+  /var/packages/tg-syno-dl/target/THIRD_PARTY_LICENSES/NOTICE.txt
+本套件不暗示与 SagerNet / sing-box 上游存在官方授权、合作或背书关系。

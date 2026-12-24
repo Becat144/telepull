@@ -17,12 +17,14 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/auth"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine/mock"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine/tdl"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/server"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
@@ -158,12 +160,48 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 			}
 		}
 	}
+	proxyState, err := proxy.LoadState(db, c.SecretKey)
+	if err != nil {
+		return err
+	}
+	singBoxBin, singBoxErr := config.DiscoverSingBox(c.SingBoxBin)
+	if singBoxErr != nil {
+		singBoxBin = ""
+	}
+	proxyMgr := proxy.NewManager(proxyState.Profile, proxyState.Catalog, proxy.ManagerConfig{
+		Core: &proxy.SingBoxCore{
+			BinPath: singBoxBin,
+			WorkDir: filepath.Join(c.PkgVar, "tmp"),
+		},
+		BlockedPorts: []uint16{uint16(c.ServicePort)},
+	})
+	defer proxyMgr.Close()
+	if proxyState.Profile.Mode == proxy.ModeBuiltin {
+		// 使用服务级 ctx 启动代理核心，避免超时 ctx 误杀常驻子进程；等待上限 10s，失败不阻断 Web 管理台启动。
+		startDone := make(chan error, 1)
+		go func() { startDone <- proxyMgr.Start(ctx) }()
+		select {
+		case pErr := <-startDone:
+			if pErr != nil {
+				slog.Warn("内置代理核心启动失败，管理台保持可用且已拒绝静默直连", "error", pErr, "code", proxy.ErrorCode(pErr))
+			}
+		case <-time.After(10 * time.Second):
+			slog.Warn("内置代理核心启动超时，将继续在后台等待并拒绝静默直连")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	} else {
+		_ = proxyMgr.Start(ctx)
+	}
 	api, err := makeEngine(c)
 	if err != nil {
 		return err
 	}
+	if setter, ok := api.(interface{ SetProxyProvider(proxy.Provider) }); ok {
+		setter.SetProxyProvider(proxyMgr)
+	}
 	server.Version = version
-	s, err := server.New(ctx, c, db, api)
+	s, err := server.NewWithProxy(ctx, c, db, api, proxyMgr, proxyState.Profile, proxyState.Catalog)
 	if err != nil {
 		return err
 	}

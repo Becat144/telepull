@@ -18,3 +18,31 @@ d51f9f5d018a5dde6e208dbf27f61439aec30fc61b349e1363af5a3a576ec357  tdl_Linux_arm6
 若修改本组件，应标明改动与日期，遵守第 5、6 条及其他适用条款。
 若修改版支持网络交互，依第 13 条向远程交互用户显著提供免费取得该版本
 对应源码的途径。完整条件以随附许可证原文为准。
+
+--------------------------------------------------------------------------------
+
+第三方组件 SagerNet/sing-box v1.14.11（仅在非 Lite 标准包中附带 bin/sing-box）
+版权声明 Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>
+本包按架构附带未经修改的官方 Linux 可执行文件 bin/sing-box，作为独立子进程启动，
+通过标准 SOCKS5 协议与主程序及 tdl 通信，不将 sing-box 源码静态链接至主程序。
+许可协议为 GNU GPL v3 or later（附名称与关联使用限制），上游许可声明见同目录
+sing-box-LICENSE，完整 GNU GPL v3 条款见同目录 GPL-3.0.txt。
+官方仓库 https://github.com/SagerNet/sing-box
+官方发布 https://github.com/SagerNet/sing-box/releases/tag/v1.14.11
+版本源码 https://github.com/SagerNet/sing-box/tree/v1.14.11
+源码归档 https://github.com/SagerNet/sing-box/archive/refs/tags/v1.14.11.tar.gz
+是否修改 否（原样附带官方发布二进制；使用 --sing-box-bin 构建的自定义包除外）
+构建脚本 scripts/binary_assets.py、scripts/third_party_assets.json
+
+下列 SHA-256 分别对应 Linux amd64（x86）与 arm64（arm）的原始压缩包。
+4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec  sing-box-1.14.11-linux-amd64.tar.gz
+ec4d676f4f92b6f75065eb9b8e5ea9a3f4181d0624ba1517b5bebd4409bf4182  sing-box-1.14.11-linux-arm64.tar.gz
+
+再分发时须保留上述版权、许可声明与完整 GPL v3 文本，并依 GNU GPL v3 第 6 条
+提供对应源码及必要构建脚本。本应用不暗示与 SagerNet / sing-box 上游存在任何
+官方授权、合作或背书关系；未经上游事先许可，衍生作品不得使用其名称或暗示关联。
+
+--------------------------------------------------------------------------------
+
+主程序 tg-fnos-dl
+许可协议为 MIT License，构建时随包安装为同目录 tg-fnos-dl-LICENSE。

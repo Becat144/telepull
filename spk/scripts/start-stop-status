@@ -17,6 +17,7 @@ state="$(realpath -e -- "$pkgvar/state")"
 pidfile="$state/app.pid"
 bin="$(realpath -m -- "$pkgdest/bin/tg-fnos-dl")"
 tdl_bin="$(realpath -m -- "$pkgdest/bin/tdl")"
+sing_box_bin="$(realpath -m -- "$pkgdest/bin/sing-box")"
 
 matches() {
     local exe action
@@ -122,6 +123,28 @@ health_ok() {
     fi
 }
 
+stop_orphan_singbox() {
+    local proc cpid exe action stat_line ppid
+    for proc in /proc/[1-9]*; do
+        [[ -r $proc/cmdline && -r $proc/stat ]] || continue
+        cpid="${proc##*/}"
+        [[ $cpid =~ ^[1-9][0-9]*$ && $cpid != 1 ]] || continue
+        exe="" action=""
+        {
+            IFS= read -r -d '' exe && IFS= read -r -d '' action
+        } 2>/dev/null < "$proc/cmdline" || continue
+        [[ ( $exe == "$sing_box_bin" || $exe == "$pkgdest/bin/sing-box" ) && $action == run ]] || continue
+        IFS= read -r stat_line < "$proc/stat" 2>/dev/null || continue
+        ppid="${stat_line##*) }"
+        read -r _ ppid _ <<< "$ppid"
+        if [[ $ppid == 1 ]]; then
+            kill -TERM "$cpid" 2>/dev/null || true
+            sleep 1
+            kill -0 "$cpid" 2>/dev/null && kill -KILL "$cpid" 2>/dev/null || true
+        fi
+    done
+}
+
 stop() {
     if [[ -f $pidfile ]] && pid=$(<"$pidfile") && matches "$pid"; then
         kill -TERM "$pid" 2>/dev/null || ! matches "$pid" || fail '无法停止 TG 视频下载器服务'
@@ -133,6 +156,7 @@ stop() {
             kill -KILL -- "-$pid" 2>/dev/null || ! matches "$pid" || fail '无法终止服务进程组'
         fi
     fi
+    stop_orphan_singbox
     rm -f -- "$pidfile"
 }
 
@@ -146,6 +170,9 @@ start() {
     export SYNO_ACL_TOLERANT=1
     export TRIM_PKGVAR="$state"
     export TDL_BIN="$tdl_bin"
+    if [[ -z ${SING_BOX_BIN:-} && -x "$sing_box_bin" ]]; then
+        export SING_BOX_BIN="${SYNOPKG_PKGDEST:-$pkgdest}/bin/sing-box"
+    fi
     export TRIM_SERVICE_PORT="$SERVICE_PORT"
     export TRIM_DATA_SHARE_PATHS="$(discover_shares)"
     unset TRIM_GATEWAY_SOCKET TRIM_GATEWAY_PREFIX

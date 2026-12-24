@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/notify"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/poller"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/scanner"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
@@ -73,20 +75,83 @@ type Server struct {
 	workers                              sync.WaitGroup
 	dual, downloadOnline, reloadDL       bool
 	proxy, version, ffmpeg, sessionError string
+	proxyMgr                             *proxy.Manager
+	proxyProf                            proxy.Profile
+	proxyCat                             proxy.Catalog
+	ownsProxy                            bool
+	subFetcher                           *proxy.SubscriptionFetcher
+	proxyOpMu                            sync.Mutex
 	flow                                 *loginFlow
 }
 
 func New(parent context.Context, c config.Config, db *store.Store, api engine.TelegramEngine) (*Server, error) {
+	return NewWithProxy(parent, c, db, api, nil, proxy.Profile{}, proxy.Catalog{})
+}
+
+func NewWithProxy(parent context.Context, c config.Config, db *store.Store, api engine.TelegramEngine, mgr *proxy.Manager, prof proxy.Profile, cat proxy.Catalog) (*Server, error) {
 	a, e := auth.New(db, c.SecretKey)
 	if e != nil {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &Server{cfg: c, db: db, api: api, auth: a, ctx: ctx, cancel: cancel, recheck: make(chan *engine.Sessions, 1)}
+	ownsProxy := false
+	if mgr == nil {
+		state, err := proxy.LoadState(db, c.SecretKey)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		prof = state.Profile
+		cat = state.Catalog
+		singBoxBin, _ := config.DiscoverSingBox(c.SingBoxBin)
+		mgr = proxy.NewManager(prof, cat, proxy.ManagerConfig{
+			Core: &proxy.SingBoxCore{
+				BinPath: singBoxBin,
+				WorkDir: filepath.Join(c.PkgVar, "tmp"),
+			},
+			BlockedPorts: []uint16{uint16(c.ServicePort)},
+		})
+		ownsProxy = true
+		if prof.Mode == proxy.ModeBuiltin {
+			startDone := make(chan error, 1)
+			go func() { startDone <- mgr.Start(ctx) }()
+			select {
+			case <-startDone:
+			case <-time.After(5 * time.Second):
+			case <-ctx.Done():
+				_ = mgr.Close()
+				cancel()
+				return nil, ctx.Err()
+			}
+		} else {
+			_ = mgr.Start(ctx)
+		}
+	}
+	if setter, ok := api.(interface{ SetProxyProvider(proxy.Provider) }); ok {
+		setter.SetProxyProvider(mgr)
+	}
+	s := &Server{
+		cfg:        c,
+		db:         db,
+		api:        api,
+		auth:       a,
+		ctx:        ctx,
+		cancel:     cancel,
+		recheck:    make(chan *engine.Sessions, 1),
+		proxyMgr:   mgr,
+		proxyProf:  prof,
+		proxyCat:   cat,
+		ownsProxy:  ownsProxy,
+		subFetcher: proxy.NewSubscriptionFetcher(proxy.DefaultSubscriptionFetchConfig()),
+	}
 	s.hub.clients = make(map[*clientWS]bool)
 	s.notifier = notify.NewManager(s.currentProxy, func(e error) { s.audit("notify", e) })
+	s.notifier.SetProxyProvider(mgr)
 	if e = s.loadSettings(); e != nil {
 		cancel()
+		if ownsProxy {
+			_ = mgr.Close()
+		}
 		return nil, e
 	}
 	if nCfg, nErr := s.loadNotifyConfig(); nErr == nil {
@@ -103,6 +168,9 @@ func New(parent context.Context, c config.Config, db *store.Store, api engine.Te
 	s.configure(nil)
 	if e = s.dl.RecoverOnStartup(ctx); e != nil {
 		cancel()
+		if ownsProxy {
+			_ = mgr.Close()
+		}
 		return nil, e
 	}
 	if s.api.Mode() == "tdl" {
@@ -137,6 +205,9 @@ func (s *Server) Close() {
 	s.stopWorkers()
 	s.mu.Unlock()
 	s.wg.Wait()
+	if s.ownsProxy && s.proxyMgr != nil {
+		_ = s.proxyMgr.Close()
+	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -162,9 +233,11 @@ func (s *Server) routes() http.Handler {
 	private.HandleFunc("GET /api/settings", s.getSettings)
 	private.HandleFunc("PUT /api/settings", s.putSettings)
 	private.HandleFunc("POST /api/archive/reorg", s.reorgArchive)
+	private.HandleFunc("POST /api/archive/discover-tags", s.discoverArchiveTags)
 	private.HandleFunc("GET /api/logs", s.logs)
 	private.HandleFunc("GET /api/logs/export", s.logs)
 	s.registerTelegram(private)
+	s.registerProxy(private)
 	s.registerNotifications(private)
 	s.registerQueue(queue)
 	s.registerQuickDownload(queue)
@@ -263,10 +336,18 @@ func decode(r *http.Request, v any) error {
 	return nil
 }
 
-func fail(w http.ResponseWriter, status int, e error) {
+func failCode(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(M{"error": redact.RedactString(e.Error())})
+	payload := M{"error": redact.RedactString(msg)}
+	if code != "" {
+		payload["code"] = code
+	}
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func fail(w http.ResponseWriter, status int, e error) {
+	failCode(w, status, "", e.Error())
 }
 
 func respond(w http.ResponseWriter, data any, e error) {

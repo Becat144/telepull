@@ -4,7 +4,7 @@ import {
   Activity, ArrowUpRight, CheckCircle2, Clock3, CloudDownload,
   Crown, HardDrive, Link2, Pause, Play, Radio, Server, TriangleAlert, Video,
 } from 'lucide-vue-next'
-import { bytes, dashboard as d, duration, percent, post, refresh, run, samples, speed, when } from './api'
+import { bytes, dashboard as d, duration, percent, post, rate, rateParts, refresh, run, samples, speed, when } from './api'
 import { statuses } from './models'
 
 defineEmits<{ connect: []; quick: [] }>()
@@ -24,7 +24,7 @@ const coords = computed(() =>
 )
 const points = computed(() => coords.value.map(p => `${p.x},${p.y}`).join(' '))
 const lastPoint = computed(() => coords.value[coords.value.length - 1])
-const speedParts = computed(() => bytes(speed.value).split(' '))
+const speedParts = computed(() => rateParts(speed.value))
 const busy = ref(false)
 
 async function togglePause() {
@@ -40,7 +40,7 @@ async function togglePause() {
 }
 </script>
 <template>
-  <template v-if="d">
+  <div v-if="d" class="stack page-view">
     <div class="kpi-grid">
       <RouterLink v-for="m in metrics" :key="m.status" class="kpi-card" :to="{ path: '/tasks', query: { status: m.status } }">
         <span :class="'badge-icon ' + m.status"><component :is="m.icon" /></span>
@@ -56,32 +56,35 @@ async function togglePause() {
       <section class="panel stack speed">
         <div class="row split">
           <h2 class="heading-with-icon"><Activity />实时下载速率</h2>
-          <span class="pill">最近 60 秒 · 峰值 {{ bytes(Math.max(0, ...samples)) }}/s</span>
+          <span class="pill peak-pill">最近 60 秒 · 峰值 {{ rate(Math.max(0, ...samples)) }}</span>
         </div>
         <div class="readout-bar">
-          <div class="readout">{{ speedParts[0] }} <small>{{ speedParts[1] }}/s</small></div>
+          <div class="readout">{{ speedParts[0] }} <small>{{ speedParts[1] }}</small></div>
           <div class="row" style="gap:10px;flex-wrap:wrap">
             <small v-if="d.download_pausing" class="warning">当前文件下完后自动暂停</small>
             <small v-else-if="d.download_paused" class="warning">下载队列已暂停</small>
-            <small v-else-if="d.counts?.downloading">正在并行传输 {{ d.counts.downloading }} 个任务</small>
+            <small v-else-if="d.counts?.downloading" class="row" style="gap:6px;display:inline-flex">
+              <i class="live-dot online" aria-hidden="true" />正在并行传输 {{ d.counts.downloading }} 个任务
+            </small>
             <small v-else>当前空闲，等待新视频任务</small>
             <button type="button" @click="$emit('quick')"><Link2 />链接随手下</button>
-            <button v-if="d.download_paused" class="primary" :disabled="busy" @click="togglePause"><Play />继续下载</button>
-            <button v-else-if="(d.counts?.downloading || 0) + (d.counts?.pending || 0) > 0" class="btn-warn" :disabled="busy" @click="togglePause"><Pause />安全暂停</button>
+            <button v-if="d.download_paused" type="button" class="primary" :disabled="busy" @click="togglePause"><Play />继续下载</button>
+            <button v-else-if="(d.counts?.downloading || 0) + (d.counts?.pending || 0) > 0" type="button" class="btn-warn" :disabled="busy" @click="togglePause"><Pause />安全暂停</button>
           </div>
         </div>
         <div class="chart">
-          <svg viewBox="0 0 600 150" preserveAspectRatio="none" role="img" :aria-label="'最近一分钟最高速率 ' + bytes(Math.max(0, ...samples)) + '/s'">
+          <svg viewBox="0 0 600 150" preserveAspectRatio="none" role="img" :aria-label="'最近一分钟最高速率 ' + rate(Math.max(0, ...samples))">
             <defs>
               <linearGradient id="area" x1="0" y1="0" x2="0" y2="1">
-                <stop stop-color="currentColor" stop-opacity=".26" />
-                <stop offset="1" stop-color="currentColor" stop-opacity=".01" />
+                <stop stop-color="currentColor" stop-opacity=".22" />
+                <stop offset="1" stop-color="currentColor" stop-opacity=".0" />
               </linearGradient>
             </defs>
-            <path v-for="i in 4" :key="i" :d="'M0 ' + (i * 34 + 8) + 'h600'" class="guide" stroke-dasharray="4 4" />
+            <path v-for="i in 4" :key="i" :d="'M0 ' + (i * 34 + 8) + 'h600'" class="guide" stroke-dasharray="3 5" />
             <polygon v-if="points" :points="(((60 - samples.length) * 600) / 59) + ',144 ' + points + ' 600,144'" fill="url(#area)" />
-            <polyline :points="points" vector-effect="non-scaling-stroke" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linejoin="round" stroke-linecap="round" />
-            <circle v-if="lastPoint" :cx="lastPoint.x" :cy="lastPoint.y" r="4" fill="currentColor" />
+            <polyline :points="points" vector-effect="non-scaling-stroke" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" />
+            <circle v-if="lastPoint" :cx="lastPoint.x" :cy="lastPoint.y" r="6" fill="currentColor" opacity="0.2" />
+            <circle v-if="lastPoint" :cx="lastPoint.x" :cy="lastPoint.y" r="3.5" fill="currentColor" />
           </svg>
           <small class="row split"><span>60 秒前</span><span>实时传输曲线</span><span>现在</span></small>
         </div>
@@ -180,5 +183,5 @@ async function togglePause() {
         </section>
       </div>
     </div>
-  </template>
+  </div>
 </template>

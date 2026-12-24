@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine/tdl"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
 )
 
@@ -151,12 +152,21 @@ type Manager struct {
 	mu            sync.Mutex
 	cfg           Config
 	proxyProvider func() string
+	provider      proxy.Provider
 	onError       func(error)
 	TelegramBase  string // 测试可覆写，默认 https://api.telegram.org
 	pending       []CompletedItem
 	flushTimer    *time.Timer
 	cooldowns     map[string]time.Time
 	closed        bool
+}
+
+// SetProxyProvider 注入运行时代理提供器（Acquire + Release）。
+// 注入后在 TelegramUseProxy=true 时优先使用 Provider，不可用时直接返回错误，绝不回退直连。
+func (m *Manager) SetProxyProvider(p proxy.Provider) {
+	m.mu.Lock()
+	m.provider = p
+	m.mu.Unlock()
 }
 
 func NewManager(proxyProvider func() string, onError func(error)) *Manager {
@@ -359,10 +369,30 @@ func (m *Manager) sendAll(ctx context.Context, cfg Config, event, title, body st
 }
 
 func (m *Manager) sendTelegram(ctx context.Context, cfg Config, text string) error {
-	proxy := ""
-	if cfg.TelegramUseProxy && m.proxyProvider != nil {
-		proxy = m.proxyProvider()
+	proxyURL := ""
+	release := func() {}
+	if cfg.TelegramUseProxy {
+		m.mu.Lock()
+		provider := m.provider
+		legacy := m.proxyProvider
+		m.mu.Unlock()
+		if provider != nil {
+			lease, err := provider.Acquire(ctx)
+			if err != nil {
+				return err
+			}
+			if lease == nil {
+				return proxy.ErrProxyUnavailable
+			}
+			proxyURL = lease.URL
+			if lease.Release != nil {
+				release = lease.Release
+			}
+		} else if legacy != nil {
+			proxyURL = legacy()
+		}
 	}
+	defer release()
 	base := strings.TrimRight(m.TelegramBase, "/")
 	if base == "" {
 		base = "https://api.telegram.org"
@@ -378,7 +408,7 @@ func (m *Manager) sendTelegram(ctx context.Context, cfg Config, text string) err
 		return errors.New("构造 Telegram 请求失败")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := tdl.NewProxyHTTPClient(proxy, 12*time.Second).Do(req)
+	resp, err := tdl.NewProxyHTTPClient(proxyURL, 12*time.Second).Do(req)
 	if err != nil {
 		return errors.New(redact.RedactString(err.Error()))
 	}

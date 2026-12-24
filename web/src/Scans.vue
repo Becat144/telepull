@@ -51,7 +51,7 @@ async function act(id: number, action: string) {
 }
 </script>
 <template>
-  <div class="stack">
+  <div class="stack page-view">
     <div class="page-head">
       <div>
         <span class="eyebrow">飞牛应用 · 历史回溯</span>
@@ -94,7 +94,6 @@ async function act(id: number, action: string) {
         <button class="primary" @click="open = true; preview = undefined"><Plus />新建扫描</button>
       </div>
     </section>
-  </div>
 
   <Drawer v-if="open" title="新建历史扫描" @close="open = false">
     <div v-if="!dashboard?.sources?.length" class="empty">
@@ -133,8 +132,9 @@ async function act(id: number, action: string) {
       <small v-else>预览只统计匹配结果。消息较多时可能需要几分钟。</small>
     </form>
     <template #footer>
-      <button @click="open = false">关闭</button>
+      <button type="button" @click="open = false">关闭</button>
       <button class="primary" form="scan" :disabled="busy || !form.source_id">{{ busy ? '处理中…' : preview ? '确认扫描并入队' : '预览结果' }}</button>
     </template>
   </Drawer>
+  </div>
 </template>

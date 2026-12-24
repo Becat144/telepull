@@ -91,9 +91,9 @@ func ProbeWritable(dir string, allowedRoots []string) error {
 	return errors.Join(f.Close(), os.Remove(f.Name()))
 }
 
-func trustedExecutable(path string) (string, error) {
+func trustedExecutableNamed(path, name string) (string, error) {
 	if !filepath.IsAbs(path) {
-		return "", errors.New("ffmpeg 路径必须为绝对路径")
+		return "", errors.New(name + " 路径必须为绝对路径")
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -104,19 +104,23 @@ func trustedExecutable(path string) (string, error) {
 		return "", err
 	}
 	if !info.Mode().IsRegular() {
-		return "", errors.New("ffmpeg 必须是常规文件")
+		return "", errors.New(name + " 必须是常规文件")
 	}
 	if runtime.GOOS == "windows" {
 		if !strings.EqualFold(filepath.Ext(real), ".exe") {
-			return "", errors.New("ffmpeg 必须为可执行文件")
+			return "", errors.New(name + " 必须为可执行文件")
 		}
 	} else if info.Mode().Perm()&0111 == 0 || info.Mode().Perm()&0002 != 0 {
-		return "", errors.New("ffmpeg 不可执行或全局可写")
+		return "", errors.New(name + " 不可执行或全局可写")
 	}
 	if _, err := exec.LookPath(real); err != nil {
 		return "", err
 	}
 	return real, nil
+}
+
+func trustedExecutable(path string) (string, error) {
+	return trustedExecutableNamed(path, "ffmpeg")
 }
 
 var defaultFFmpegCandidates = []string{
@@ -133,10 +137,10 @@ var defaultFFmpegCandidates = []string{
 // DiscoverFFmpeg 显式路径校验失败时直接报错，自动探测失败可由媒体模块降级。
 func DiscoverFFmpeg(customPath string) (string, error) {
 	if customPath != "" {
-		return trustedExecutable(customPath)
+		return trustedExecutableNamed(customPath, "ffmpeg")
 	}
 	for _, p := range defaultFFmpegCandidates {
-		if path, err := trustedExecutable(p); err == nil {
+		if path, err := trustedExecutableNamed(p, "ffmpeg"); err == nil {
 			return path, nil
 		}
 	}
@@ -144,5 +148,28 @@ func DiscoverFFmpeg(customPath string) (string, error) {
 	if err != nil {
 		return "", errors.New("未找到可信的 ffmpeg")
 	}
-	return trustedExecutable(p)
+	return trustedExecutableNamed(p, "ffmpeg")
+}
+
+var defaultSingBoxCandidates = []string{
+	"/usr/bin/sing-box",
+	"/usr/local/bin/sing-box",
+	"/usr/trim/bin/sing-box",
+}
+
+// DiscoverSingBox 显式路径校验失败时直接报错；空或默认名 "sing-box" 时按受信任候选路径与 PATH 探测。
+func DiscoverSingBox(customPath string) (string, error) {
+	if customPath != "" && customPath != "sing-box" {
+		return trustedExecutableNamed(customPath, "sing-box")
+	}
+	for _, p := range defaultSingBoxCandidates {
+		if path, err := trustedExecutableNamed(p, "sing-box"); err == nil {
+			return path, nil
+		}
+	}
+	p, err := exec.LookPath("sing-box")
+	if err != nil {
+		return "", errors.New("未找到可信的 sing-box")
+	}
+	return trustedExecutableNamed(p, "sing-box")
 }

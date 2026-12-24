@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
 )
 
 const telegramDC = "149.154.167.51:443"
@@ -42,6 +43,37 @@ func (a *Adapter) Proxy() string {
 	a.proxyMu.RLock()
 	defer a.proxyMu.RUnlock()
 	return a.proxy
+}
+
+// SetProxyProvider 注入运行时代理提供器。注入后所有网络请求在启动前都会 Acquire 租约，
+// 内置代理不可用时直接返回错误，绝不静默回退直连。
+func (a *Adapter) SetProxyProvider(p proxy.Provider) {
+	a.proxyProviderMu.Lock()
+	a.proxyProvider = p
+	a.proxyProviderMu.Unlock()
+}
+
+// acquireProxy 获取本次操作应使用的代理地址与幂等释放函数。
+// 未注入 Provider 时回退到旧版静态代理配置，以兼容 CLI 与既有单测。
+func (a *Adapter) acquireProxy(ctx context.Context) (string, func(), error) {
+	a.proxyProviderMu.RLock()
+	p := a.proxyProvider
+	a.proxyProviderMu.RUnlock()
+	if p == nil {
+		return a.Proxy(), func() {}, nil
+	}
+	lease, err := p.Acquire(ctx)
+	if err != nil {
+		return "", func() {}, err
+	}
+	if lease == nil {
+		return "", func() {}, proxy.ErrProxyUnavailable
+	}
+	release := lease.Release
+	if release == nil {
+		release = func() {}
+	}
+	return lease.URL, release, nil
 }
 
 func parseProxy(raw string) (*url.URL, error) {

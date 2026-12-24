@@ -36,6 +36,7 @@ type Downloader struct {
 	OnError                    func(error)
 	OnTaskCompleted            func(store.Task, store.Source)
 	OnTaskFailed               func(store.Task, string)
+	ProxyReady                 func() bool
 	tmp                        string
 	rate                       float64
 	run                        sync.Mutex

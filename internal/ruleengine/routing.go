@@ -85,6 +85,7 @@ type DiscoveredTag struct {
 	Tag          string   `json:"tag"`
 	VideoCount   int      `json:"video_count"`
 	MessageCount int      `json:"message_count"`
+	TotalBytes   int64    `json:"total_bytes,omitempty"`
 	SampleTitles []string `json:"sample_titles,omitempty"`
 }
 
@@ -574,6 +575,7 @@ func DiscoverTags(msgs []RawMessage, topN int) []DiscoveredTag {
 		display string
 		videos  int
 		total   int
+		bytes   int64
 		samples []string
 	}
 	byKey := make(map[string]*agg)
@@ -600,6 +602,9 @@ func DiscoverTags(msgs []RawMessage, topN int) []DiscoveredTag {
 			entry.total++
 			if isVideo {
 				entry.videos++
+				if m.Size > 0 {
+					entry.bytes += m.Size
+				}
 				if title != "" && len(entry.samples) < 2 && !slices.Contains(entry.samples, title) {
 					entry.samples = append(entry.samples, title)
 				}
@@ -612,6 +617,7 @@ func DiscoverTags(msgs []RawMessage, topN int) []DiscoveredTag {
 			Tag:          v.display,
 			VideoCount:   v.videos,
 			MessageCount: v.total,
+			TotalBytes:   v.bytes,
 			SampleTitles: v.samples,
 		})
 	}

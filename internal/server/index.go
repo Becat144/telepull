@@ -20,7 +20,7 @@ func (s *Server) listIndex(w http.ResponseWriter, r *http.Request) {
 	limit, offset := pagination(r)
 	items, total, err := s.db.IndexPage(strings.TrimSpace(r.URL.Query().Get("q")), limit, offset)
 	if items == nil {
-		items = []store.Downloaded{}
+		items = []store.IndexItem{}
 	}
 	respond(w, M{"items": items, "total": total}, err)
 }

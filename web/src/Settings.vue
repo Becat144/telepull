@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ask } from './confirm'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import {
-  Bell, Copy, Crown, Filter, FolderSearch, FolderSync, Globe,
+  Bell, Copy, Crown, Filter, FolderSearch, Globe,
   HardDrive, KeyRound, Link2, LockKeyhole, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2,
 } from 'lucide-vue-next'
 import { api, appUrl, notify, post, refresh, run, signOut, transportSecure } from './api'
@@ -11,6 +12,7 @@ import Directory from './Directory.vue'
 import Layout from './Layout.vue'
 import Rules from './Rules.vue'
 import RoutingRules from './RoutingRules.vue'
+import ReorgDialog from './ReorgDialog.vue'
 import Account from './Account.vue'
 import ProxyForm from './Proxy.vue'
 import Notifications from './Notifications.vue'
@@ -24,7 +26,11 @@ const tabs = [
   { name: '文件索引', icon: FolderSearch },
   { name: '管理安全', icon: ShieldCheck },
 ]
-const tab = ref(0)
+const route = useRoute()
+const tab = ref(route.query.tab === 'proxy' ? 1 : 0)
+watch(() => route.query.tab, value => {
+  if (value === 'proxy') tab.value = 1
+})
 const values = ref<Settings>()
 const origins = ref('')
 const current = ref('')
@@ -32,7 +38,6 @@ const password = ref('')
 const confirmPassword = ref('')
 const busy = ref(false)
 const reorgPreview = ref<ReorgSummary>()
-const reorgModal = ref<HTMLDialogElement>()
 const tokenStatus = ref<QuickTokenStatus>({ enabled: false, hint: '' })
 const freshSecret = ref('')
 
@@ -77,19 +82,18 @@ async function previewGlobalReorg() {
     const updated = await api<Settings>('settings', 'PUT', { ...values.value, frame_ancestors: undefined })
     values.value = updated
     reorgPreview.value = await post<ReorgSummary>('archive/reorg', { dry_run: true, source_id: 0 })
-    reorgModal.value?.showModal()
   })
   busy.value = false
 }
 
 async function confirmGlobalReorg() {
-  reorgModal.value?.close()
   if (!values.value || busy.value) return
   busy.value = true
   await run(async () => {
     const res = await post<ReorgSummary>('archive/reorg', { dry_run: false, source_id: 0 })
+    reorgPreview.value = res
     await refresh()
-    notify(`全局归档整理完成：移动 ${res.renamed} 项，刷新 NFO ${res.refreshed} 项，跳过 ${res.skipped} 项`)
+    notify(`全局归档整理完成：移动 ${res.renamed} 项，刷新 ${res.refreshed} 项，跳过 ${res.skipped} 项`)
   })
   busy.value = false
 }
@@ -136,9 +140,10 @@ async function logout(all: boolean) {
   }, all ? '已退出全部设备' : '密码已修改，请重新登录')
   busy.value = false
 }
+
 </script>
 <template>
-  <div class="stack">
+  <div class="stack page-view">
     <div v-if="!transportSecure" class="notice warn">当前使用 HTTP，管理员密码、代理地址和验证码会明文传输，建议通过 HTTPS 访问。</div>
 
     <div class="row" style="overflow-x:auto">
@@ -253,20 +258,12 @@ async function logout(all: boolean) {
       </section>
     </div>
 
-    <dialog ref="reorgModal" class="two-factor" aria-label="全局归档整理预览" @cancel.prevent="reorgModal?.close()">
-      <div v-if="reorgPreview" class="stack">
-        <h2 class="heading-with-icon"><FolderSync />全局已下载文件整理预览</h2>
-        <p>
-          按最新全局与订阅 #标签 路由规则，预计移动重命名 <strong>{{ reorgPreview.renamed }}</strong> 个视频，跳过 {{ reorgPreview.skipped }} 项（全程本地移动与刷新 NFO，不重复下载）。
-        </p>
-        <div v-if="reorgPreview.notes?.length" class="inset stack tight" style="max-height:220px;overflow:auto">
-          <code v-for="(line, idx) in reorgPreview.notes" :key="idx" class="path-line">{{ line }}</code>
-        </div>
-        <div class="row end">
-          <button type="button" @click="reorgModal?.close()">关闭</button>
-          <button class="primary" type="button" :disabled="busy" @click="confirmGlobalReorg">确认执行整理</button>
-        </div>
-      </div>
-    </dialog>
+    <ReorgDialog
+      :summary="reorgPreview"
+      title="全局已下载文件整理"
+      :busy="busy"
+      @confirm="confirmGlobalReorg"
+      @close="reorgPreview = undefined"
+    />
   </div>
 </template>

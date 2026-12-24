@@ -386,9 +386,30 @@ func TestBuiltSPKArchivesIfPresent(t *testing.T) {
 							t.Fatalf("%s 权限必须为 0755，实际为 %o", bin, innerSeen[bin])
 						}
 					}
-					for _, asset := range []string{"conf/tg-syno-dl.sc", "ui/config", "ui/images/icon_72.png", "ui/images/icon_256.png", "THIRD_PARTY_LICENSES/tdl-LICENSE"} {
+					for _, asset := range []string{
+						"conf/tg-syno-dl.sc",
+						"ui/config",
+						"ui/images/icon_72.png",
+						"ui/images/icon_256.png",
+						"THIRD_PARTY_LICENSES/NOTICE.txt",
+						"THIRD_PARTY_LICENSES/tdl-LICENSE",
+					} {
 						if _, ok := innerSeen[asset]; !ok {
 							t.Fatalf("package.tgz 缺少文件 %s", asset)
+						}
+					}
+					if mode, ok := innerSeen["bin/sing-box"]; ok {
+						if mode != 0o755 {
+							t.Fatalf("bin/sing-box 权限必须为 0755，实际为 %o", mode)
+						}
+						for _, lic := range []string{
+							"THIRD_PARTY_LICENSES/sing-box-LICENSE",
+							"THIRD_PARTY_LICENSES/GPL-3.0.txt",
+							"THIRD_PARTY_LICENSES/tg-fnos-dl-LICENSE",
+						} {
+							if _, ok := innerSeen[lic]; !ok {
+								t.Fatalf("包含 bin/sing-box 的 package.tgz 缺少许可文件 %s", lic)
+							}
 						}
 					}
 				}
@@ -402,5 +423,28 @@ func TestBuiltSPKArchivesIfPresent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSPKLicensesAndSingBoxEnv(t *testing.T) {
+	lic := string(packageFile(t, "spk/LICENSE"))
+	for _, want := range []string{
+		"iyear/tdl v0.20.4",
+		"SagerNet/sing-box v1.14.11",
+		"sing-box-LICENSE",
+		"GPL-3.0.txt",
+		"NOTICE.txt",
+	} {
+		if !strings.Contains(lic, want) {
+			t.Errorf("spk/LICENSE 缺少 %q", want)
+		}
+	}
+
+	sss := string(packageFile(t, "spk/scripts/start-stop-status"))
+	if !strings.Contains(sss, `SING_BOX_BIN="${SYNOPKG_PKGDEST:-$pkgdest}/bin/sing-box"`) {
+		t.Fatal("start-stop-status 必须按条件导出 SING_BOX_BIN")
+	}
+	if !strings.Contains(sss, `stop_orphan_singbox`) {
+		t.Fatal("start-stop-status stop() 应包含孤儿 sing-box 子进程清理")
 	}
 }

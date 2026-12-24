@@ -1,6 +1,6 @@
 """Bash 和 PowerShell 共用的双架构构建入口，仅使用 Python 标准库。"""
 import argparse
-import hashlib
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
@@ -9,48 +9,33 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from datetime import datetime, timezone
 
-ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import binary_assets
+
+ROOT = SCRIPT_DIR.parent
 DIST = ROOT / "dist"
-TDL = "v0.20.4"
+MANIFEST = binary_assets.load_manifest()
+TDL = MANIFEST["tdl"]["version"]
+SING_BOX = MANIFEST["sing-box"]["version"]
 TARGETS = {
-    "x86": ("amd64", "tdl_Linux_64bit.tar.gz", "be251adca3ff96c14fd0417f179e9ff119b8073ed3b3c0ac6fe43ec05ebbda77"),
-    "arm": ("arm64", "tdl_Linux_arm64.tar.gz", "d51f9f5d018a5dde6e208dbf27f61439aec30fc61b349e1363af5a3a576ec357"),
+    "x86": "amd64",
+    "arm": "arm64",
 }
+REQUIRED_LICENSES = (
+    "NOTICE.txt",
+    "tdl-LICENSE",
+    "sing-box-LICENSE",
+    "GPL-3.0.txt",
+    "tg-fnos-dl-LICENSE",
+)
 
 
 def digest(path, algorithm="sha256"):
-    h = hashlib.new(algorithm)
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def install_tdl(cache, target, filename, expected):
-    cache.mkdir(parents=True, exist_ok=True)
-    archive = cache / filename
-    if not archive.exists():
-        print(f"下载 iyear/tdl {TDL} {filename}", flush=True)
-        with tempfile.TemporaryDirectory(dir=cache) as tmp:
-            part = Path(tmp) / filename
-            url = f"https://github.com/iyear/tdl/releases/download/{TDL}/{filename}"
-            subprocess.run(["curl", "-fsSL", "--retry", "3", "--proto", "=https",
-                            "--connect-timeout", "30", "--max-time", "600", "-o", part, url], check=True)
-            if digest(part) != expected:
-                raise ValueError(f"{filename} 下载校验失败")
-            part.replace(archive)
-    if digest(archive) != expected:
-        raise ValueError(f"{archive} SHA-256 不匹配，请更换缓存文件")
-    print(f"{filename} SHA-256 校验通过 {expected}", flush=True)
-    with tarfile.open(archive, "r:gz") as tar:
-        entry = tar.getmember("tdl")
-        if not entry.isfile():
-            raise ValueError("tdl 不是普通文件")
-        with tar.extractfile(entry) as src, target.open("wb") as dest:
-            shutil.copyfileobj(src, dest)
-    target.chmod(0o755)
+    return binary_assets.digest(path, algorithm=algorithm)
 
 
 def prepare(stage, arch, version):
@@ -63,6 +48,11 @@ def prepare(stage, arch, version):
     (stage / "app/bin").mkdir()
     # fnpack 只收录指定的顶层路径，许可证还需随应用一起安装。
     shutil.copytree(stage / "THIRD_PARTY_LICENSES", stage / "app/THIRD_PARTY_LICENSES")
+    root_license = ROOT / "LICENSE"
+    if not root_license.is_file():
+        raise ValueError(f"缺少根目录许可文件: {root_license}")
+    shutil.copy2(root_license, stage / "app/THIRD_PARTY_LICENSES/tg-fnos-dl-LICENSE")
+    shutil.copy2(root_license, stage / "THIRD_PARTY_LICENSES/tg-fnos-dl-LICENSE")
     manifest = stage / "manifest"
     for path in [manifest, *(stage / "cmd").iterdir()]:
         data = path.read_bytes()
@@ -103,8 +93,9 @@ def unsigned_package(stage, out):
             tar.add(stage / name, name, filter=file_mode)
 
 
-def package(stage, arch, version):
-    dest = DIST / f"tg-fnos-dl-{version}-{arch}.fpk"
+def package(stage, arch, version, *, include_sing_box=True):
+    suffix = "" if include_sing_box else "-lite"
+    dest = DIST / f"tg-fnos-dl-{version}-{arch}{suffix}.fpk"
     fnpack = shutil.which("fnpack")
     with tempfile.TemporaryDirectory(dir=DIST) as tmp:
         out = Path(tmp) / "tg-fnos-dl.fpk"
@@ -129,10 +120,15 @@ def package(stage, arch, version):
                 if tar.getmember(name).mode & 0o777 != 0o755:
                     raise ValueError("脚本权限异常，请在 Linux 上运行 fnpack 构建签名包")
             with tarfile.open(fileobj=tar.extractfile("app.tgz"), mode="r:gz") as app:
-                for name in ("bin/tdl", "bin/tg-fnos-dl"):
+                expected_bins = ["bin/tdl", "bin/tg-fnos-dl"]
+                if include_sing_box:
+                    expected_bins.append("bin/sing-box")
+                for name in expected_bins:
                     if app.getmember(name).mode & 0o777 != 0o755:
                         raise ValueError(f"{name} 缺少安全执行权限")
-                for name in ("NOTICE.txt", "tdl-LICENSE"):
+                if not include_sing_box and "bin/sing-box" in app.getnames():
+                    raise ValueError("Lite 包不应包含 bin/sing-box")
+                for name in REQUIRED_LICENSES:
                     app.getmember("THIRD_PARTY_LICENSES/" + name)
         out.replace(dest)
     print(f"{dest.name}  {dest.stat().st_size} 字节  SHA-256 {digest(dest)}", flush=True)
@@ -143,9 +139,32 @@ def main():
     parser.add_argument("--arch", choices=[*TARGETS, "all"], default="all")
     parser.add_argument("--version", default="2.0.0")
     parser.add_argument("--tdl-cache-dir", type=Path, default=DIST / "tdl-cache" / TDL)
+    parser.add_argument(
+        "--cache-dir",
+        "--proxy-cache-dir",
+        dest="cache_dir",
+        type=Path,
+        default=DIST / "proxy-cache" / "sing-box" / SING_BOX,
+        help="sing-box 发布归档缓存目录",
+    )
+    parser.add_argument("--sing-box-bin", type=Path, default=None, help="使用本地 sing-box Linux ELF 二进制覆盖")
+    parser.add_argument(
+        "--without-sing-box",
+        "--lite",
+        dest="without_sing_box",
+        action="store_true",
+        help="构建不包含 bin/sing-box 的轻量包",
+    )
+    parser.add_argument("--offline", action="store_true", help="离线模式，缺少缓存文件时直接失败而不联网")
     args = parser.parse_args()
     if not re.fullmatch(r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}(?:-[A-Za-z0-9.-]+)?", args.version, re.ASCII):
         parser.error("版本号应为 1.0.0 或 1.0.0-beta.1 等格式")
+    if args.sing_box_bin and args.without_sing_box:
+        parser.error("--sing-box-bin 不能与 --without-sing-box / --lite 同时使用")
+    if args.sing_box_bin and args.arch == "all":
+        parser.error("使用 --sing-box-bin 时请通过 --arch 指定单一目标架构 (x86 或 arm)")
+
+    include_sing_box = not args.without_sing_box
     npm = "npm.cmd" if os.name == "nt" else "npm"
     for task in ("typecheck", "build"):
         subprocess.run([npm, "run", task], cwd=ROOT / "web", check=True)
@@ -157,15 +176,37 @@ def main():
     built = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     flags = f"-s -w -X main.version={args.version} -X main.commit={commit} -X main.buildTime={built}"
     for arch in TARGETS if args.arch == "all" else [args.arch]:
-        goarch, filename, sha = TARGETS[arch]
+        goarch = TARGETS[arch]
         stage = DIST / f"stage-{arch}"
         prepare(stage, arch, args.version)
         print(f"编译 Linux {goarch} {args.version}", flush=True)
         subprocess.run(["go", "build", "-trimpath", "-ldflags", flags, "-o",
                         stage / "app/bin/tg-fnos-dl", "./cmd/server"], cwd=ROOT,
                        env=dict(os.environ, GOOS="linux", GOARCH=goarch, CGO_ENABLED="0"), check=True)
-        install_tdl(args.tdl_cache_dir, stage / "app/bin/tdl", filename, sha)
-        package(stage, arch, args.version)
+        components = [
+            binary_assets.install_component(
+                "tdl", goarch, stage / "app/bin/tdl",
+                cache_dir=args.tdl_cache_dir, offline=args.offline, manifest=MANIFEST,
+            )
+        ]
+        if include_sing_box:
+            if args.sing_box_bin is not None:
+                sb_info = binary_assets.install_local_binary(
+                    "sing-box", goarch, args.sing_box_bin, stage / "app/bin/sing-box"
+                )
+            else:
+                sb_info = binary_assets.install_component(
+                    "sing-box", goarch, stage / "app/bin/sing-box",
+                    cache_dir=args.cache_dir, offline=args.offline, manifest=MANIFEST,
+                )
+            components.append(sb_info)
+        for info in components:
+            print(
+                f"组件 {info['component']} {info['version']} ({info['source']}) "
+                f"{info['size']} 字节 SHA-256 {info['binary_sha256']}",
+                flush=True,
+            )
+        package(stage, arch, args.version, include_sing_box=include_sing_box)
 
 
 if __name__ == "__main__":

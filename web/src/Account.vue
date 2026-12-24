@@ -1,16 +1,31 @@
 <script setup lang="ts">
 import { ask } from './confirm'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowLeft, Check, Crown, Gauge, LogOut, QrCode, RefreshCw, Smartphone, Zap } from 'lucide-vue-next'
+import { ArrowLeft, Check, Crown, Gauge, Globe, LogOut, QrCode, RefreshCw, Smartphone, Zap } from 'lucide-vue-next'
+import { useRouter } from 'vue-router'
 import { api, bytes, connected, dashboard, duration, notify, onPush, post, refresh, repeat, run, when } from './api'
+import { proxyModeLabel, proxyStateMeta } from './proxyApi'
 import ProxyForm from './Proxy.vue'
 import QR from './QR.vue'
 import TwoFactor from './TwoFactor.vue'
 
 const props = defineProps<{ wizard?: boolean }>()
 const emit = defineEmits<{ finish: [] }>()
+const router = useRouter()
 const step = ref(props.wizard ? 1 : 2)
 const telegram = computed(() => dashboard.value?.telegram)
+const proxyModeText = computed(() => proxyModeLabel(telegram.value?.proxy_mode))
+const proxyBadge = computed(() => {
+  const mode = telegram.value?.proxy_mode
+  if (mode === 'builtin') return proxyStateMeta(telegram.value?.proxy_state, true)
+  if (mode === 'external') return { label: '已配置外部代理', pillClass: 'completed' }
+  return { label: '直连', pillClass: 'debug' }
+})
+const builtinNeedsAttention = computed(() =>
+  telegram.value?.proxy_mode === 'builtin'
+  && telegram.value?.proxy_state
+  && telegram.value.proxy_state !== 'running',
+)
 const profile = computed(() => telegram.value?.profile)
 const stats = computed(() => telegram.value?.stats)
 const ns = ref<'control' | 'download'>('control')
@@ -254,6 +269,23 @@ async function logout(namespace: 'control' | 'download') {
     <div v-else class="inset stack tight">
       <strong>尚未连接 Telegram 账号</strong>
       <small>只需扫码或手机号登录 1 次即可完成所有频道监听、历史扫描与自动归档，无需申请任何开发者 API 凭证。</small>
+      <div class="proxy-inline-summary">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <Globe style="color:var(--blue)" />
+          <span>当前出站代理：<strong>{{ proxyModeText }}</strong></span>
+          <span class="pill" :class="proxyBadge.pillClass">{{ proxyBadge.label }}</span>
+        </div>
+        <button
+          type="button"
+          class="plain link"
+          @click="wizard ? (step = 1) : router.push({ path: '/settings', query: { tab: 'proxy' } })"
+        >
+          {{ wizard ? '调整网络设置' : '前往代理设置' }}
+        </button>
+      </div>
+      <small v-if="builtinNeedsAttention" class="warning">
+        内置代理当前处于「{{ proxyBadge.label }}」状态，如无法扫码或收不到验证码，请先检查或启动内置代理节点。
+      </small>
     </div>
 
     <p v-if="telegram.error" class="danger">{{ telegram.error }}</p>

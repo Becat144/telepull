@@ -4,7 +4,7 @@ import {
   ArrowDownToLine, CircleUserRound, Crown, ExternalLink,
   Link2, LogOut, Menu, Moon, Play, Settings2, Sun, X,
 } from 'lucide-vue-next'
-import { appUrl, auth, bytes, connected, dashboard, duration, errorText, openSession, post, refresh, repeat, run, samples, signOut, speed, toast, transportSecure } from './api'
+import { appUrl, auth, connected, dashboard, duration, errorText, openSession, post, rate, refresh, repeat, run, samples, signOut, speed, toast, transportSecure } from './api'
 import Login from './Login.vue'
 import Confirm from './Confirm.vue'
 import { answer } from './confirm'
@@ -91,13 +91,13 @@ async function resumeDownload() {
 </script>
 <template>
   <div v-if="!auth || (auth.authenticated && !dashboard)" class="center-screen stack" role="status">
-    <img :src="appUrl('plane.svg')" width="48" height="48" alt="" style="border-radius:12px">
+    <img :src="appUrl('plane.svg')" width="52" height="52" alt="" style="border-radius:13px;box-shadow:0 6px 20px rgba(0,122,255,0.22)">
     <p class="muted">{{ bootError || '正在连接管理台…' }}</p>
-    <button v-if="bootError" class="primary" @click="init">重新连接</button>
+    <button v-if="bootError" type="button" class="primary" @click="init">重新连接</button>
   </div>
   <Login v-else-if="!auth.authenticated" />
   <div v-else-if="dashboard" class="shell" @keydown.esc="menu = user = false">
-    <button v-if="menu" aria-label="关闭导航" class="scrim" @click="menu = false" />
+    <button v-if="menu" type="button" aria-label="关闭导航" class="scrim" @click="menu = false" />
     <aside :class="{ open: menu }">
       <div class="brand">
         <img :src="appUrl('plane.svg')" alt="">
@@ -133,14 +133,14 @@ async function resumeDownload() {
     </aside>
     <div class="workspace">
       <header class="topbar">
-        <button class="mobile icon" aria-label="打开导航" @click="menu = true"><Menu /></button>
+        <button type="button" class="mobile icon" aria-label="打开导航" @click="menu = true"><Menu /></button>
         <div class="topbar-title">
           <h1 class="clip">{{ route.name }}</h1>
         </div>
         <button v-if="dashboard.telegram.online" class="primary" type="button" @click="quickOpen = true">
           <Link2 /><span class="wide">链接下载</span>
         </button>
-        <button class="status-chip" @click="dashboard.telegram.online ? router.push('/settings') : (guide = true)">
+        <button type="button" class="status-chip" @click="dashboard.telegram.online ? router.push('/settings') : (guide = true)">
           <i :class="{ online: dashboard.telegram.online }" aria-hidden="true" />
           <Crown v-if="dashboard.telegram.profile?.is_premium" style="width:13px;height:13px;color:var(--amber)" />
           <span class="clip" style="max-width:128px">
@@ -148,24 +148,24 @@ async function resumeDownload() {
           </span>
         </button>
         <span class="rate" title="当前实时下载速率">
-          <ArrowDownToLine />{{ bytes(speed) }}/s
+          <ArrowDownToLine /><span class="rate-val">{{ rate(speed) }}</span>
         </span>
-        <button class="icon" :aria-label="dark ? '切换浅色主题' : '切换暗色主题'" :title="dark ? '切换浅色主题' : '切换暗色主题'" @click="theme(true)">
+        <button type="button" class="icon" :aria-label="dark ? '切换浅色主题' : '切换暗色主题'" :title="dark ? '切换浅色主题' : '切换暗色主题'" @click="theme(true)">
           <Sun v-if="dark" /><Moon v-else />
         </button>
         <a class="icon external" title="在新窗口打开" aria-label="在新窗口打开" :href="currentUrl" target="_blank" rel="noopener">
           <ExternalLink />
         </a>
         <div class="dropdown">
-          <button class="plain" aria-label="管理员菜单" :aria-expanded="user" @click="user = !user">
+          <button type="button" class="plain" aria-label="管理员菜单" :aria-expanded="user" @click="user = !user">
             <CircleUserRound /><span class="wide">管理员</span>
           </button>
           <template v-if="user">
-            <button class="dismiss" aria-label="关闭菜单" @click="user = false" />
+            <button type="button" class="dismiss" aria-label="关闭菜单" @click="user = false" />
             <div class="popup">
               <RouterLink to="/settings" @click="user = false"><Settings2 />系统设置</RouterLink>
               <a :href="currentUrl" target="_blank" rel="noopener" @click="user = false"><ExternalLink />在新窗口打开</a>
-              <button class="danger" @click="exit"><LogOut />退出登录</button>
+              <button type="button" class="danger" @click="exit"><LogOut />退出登录</button>
             </div>
           </template>
         </div>
@@ -177,7 +177,7 @@ async function resumeDownload() {
             下载队列已全局暂停，等待中的任务暂不开始传输。
             <template v-if="resumeLeft > 0">（{{ duration(resumeLeft) }} 后自动恢复）</template>
           </span>
-          <button class="primary push" :disabled="resuming" @click="resumeDownload"><Play />继续下载</button>
+          <button type="button" class="primary push" :disabled="resuming" @click="resumeDownload"><Play />继续下载</button>
         </div>
         <div v-if="showDualLagNotice" class="notice row">
           <span>当前正在传输大视频，新消息检查正在排队等待。如需边下边实时检查，可在「系统设置 → Telegram 账号」开启并发加速通道。</span>
@@ -206,7 +206,9 @@ async function resumeDownload() {
     <QuickDownload v-if="quickOpen" @close="quickOpen = false" />
   </div>
   <Confirm />
-  <button v-if="toast" class="toast" :class="{ danger: toast.error }" role="alert" @click="toast = undefined">
-    <span>{{ toast.text }}</span><X />
-  </button>
+  <Transition name="toast-pop">
+    <button v-if="toast" type="button" class="toast" :class="{ danger: toast.error }" role="alert" @click="toast = undefined">
+      <span>{{ toast.text }}</span><X />
+    </button>
+  </Transition>
 </template>

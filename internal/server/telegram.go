@@ -12,6 +12,7 @@ import (
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine/tdl"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
@@ -118,13 +119,23 @@ func (s *Server) telegramStatus() M {
 	if id == 0 && s.sessions != nil {
 		id = s.sessions.UserID()
 	}
-	proxy := ""
+	proxyStr := ""
 	hasAuth := false
-	if s.proxy != "" {
+	proxyMode := string(s.proxyProf.Mode)
+	proxyState := ""
+	if s.proxyMgr != nil {
+		st := s.proxyMgr.Status()
+		proxyMode = string(st.Mode)
+		proxyState = string(st.State)
+	}
+	if proxyMode == "" {
+		proxyMode = string(proxy.ModeDirect)
+	}
+	if proxyMode == string(proxy.ModeExternal) && s.proxy != "" {
 		if u, e := url.Parse(s.proxy); e == nil {
 			hasAuth = u.User != nil
 			u.User = nil
-			proxy = u.String()
+			proxyStr = u.String()
 		}
 	}
 	prof := s.readStoredProfile(id)
@@ -171,8 +182,10 @@ func (s *Server) telegramStatus() M {
 		"dual_session":           s.dual,
 		"download_online":        s.downloadOnline,
 		"error":                  s.sessionError,
-		"proxy_url":              proxy,
+		"proxy_url":              proxyStr,
 		"proxy_has_auth":         hasAuth,
+		"proxy_mode":             proxyMode,
+		"proxy_state":            proxyState,
 		"profile": M{
 			"display_name":   prof.DisplayName,
 			"username":       prof.Username,
@@ -218,71 +231,121 @@ func (s *Server) saveProxy(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("请提供代理地址或传入空字符串关闭代理"))
 		return
 	}
+	s.proxyOpMu.Lock()
+	defer s.proxyOpMu.Unlock()
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	raw := *req.URL
-	if req.KeepAuth {
-		raw = mergeProxyAuth(raw, s.proxy)
-	}
+	curProf := s.proxyProf
+	curCat := s.proxyCat
 	if s.bindCancel != nil {
 		s.bindCancel()
 	}
-	if e := SaveProxy(r.Context(), s.db, s.cfg.SecretKey, raw); e != nil {
-		fail(w, 400, e)
+	s.mu.Unlock()
+
+	nextProf, err := proxy.ApplyLegacyProxyUpdate(curProf, *req.URL, req.KeepAuth)
+	if err != nil {
+		failProxyError(w, err)
 		return
 	}
-	if e := s.setProxy(raw); e != nil {
-		fail(w, 400, e)
+	persist := func(p proxy.Profile, c proxy.Catalog) error {
+		return proxy.SaveState(r.Context(), s.db, s.cfg.SecretKey, p, c)
+	}
+	if s.proxyMgr != nil {
+		if err := s.proxyMgr.Apply(r.Context(), nextProf, curCat, persist); err != nil {
+			failProxyError(w, err)
+			return
+		}
+	} else if err := persist(nextProf, curCat); err != nil {
+		failProxyError(w, err)
 		return
+	}
+
+	s.mu.Lock()
+	s.proxyProf = nextProf
+	if nextProf.Mode == proxy.ModeExternal {
+		_ = s.setProxy(nextProf.ExternalURL)
+	} else {
+		_ = s.setProxy("")
 	}
 	if s.sessions == nil && s.flow == nil {
-		s.bind()
+		if s.api.Mode() == "tdl" {
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				s.bindAsync()
+			}()
+		} else {
+			s.bind()
+		}
 	}
-	respond(w, s.telegramStatus(), nil)
+	status := s.telegramStatus()
+	s.mu.Unlock()
+	respond(w, status, nil)
 }
 
-func (s *Server) resolveProxyForTest(r *http.Request) (raw string, checkSession bool, online bool, err error) {
+func (s *Server) resolveProxyForTest(r *http.Request) (raw string, release func(), checkSession bool, online bool, err error) {
+	release = func() {}
 	var req proxyRequest
 	if r.ContentLength != 0 {
 		if e := decode(r, &req); e != nil {
-			return "", false, false, e
+			return "", release, false, false, e
 		}
 	}
 	s.mu.RLock()
 	existing := s.proxy
-	raw = existing
+	mode := s.proxyProf.Mode
 	online = s.sessions != nil
 	busy := s.flow != nil && req.CheckSession
 	s.mu.RUnlock()
 	if busy {
-		return "", false, online, errBusy
+		return "", release, false, online, errBusy
 	}
 	if req.URL != nil {
 		raw = *req.URL
 		if req.KeepAuth {
 			raw = mergeProxyAuth(raw, existing)
 		}
+		if e := tdl.ValidateProxy(raw); e != nil {
+			return "", release, false, online, e
+		}
+		return raw, release, req.CheckSession, online, nil
 	}
+	if s.proxyMgr != nil && mode == proxy.ModeBuiltin {
+		lease, lErr := s.proxyMgr.Acquire(r.Context())
+		if lErr != nil {
+			return "", release, false, online, lErr
+		}
+		if lease == nil {
+			return "", release, false, online, proxy.ErrProxyUnavailable
+		}
+		rel := lease.Release
+		if rel == nil {
+			rel = func() {}
+		}
+		return lease.URL, rel, req.CheckSession, online, nil
+	}
+	raw = existing
 	if e := tdl.ValidateProxy(raw); e != nil {
-		return "", false, online, e
+		return "", release, false, online, e
 	}
-	return raw, req.CheckSession, online, nil
+	return raw, release, req.CheckSession, online, nil
 }
 
 func (s *Server) testProxy(w http.ResponseWriter, r *http.Request) {
-	raw, checkSession, online, err := s.resolveProxyForTest(r)
+	raw, release, checkSession, online, err := s.resolveProxyForTest(r)
 	if err != nil {
 		if errors.Is(err, errBusy) {
 			fail(w, 409, err)
 		} else {
-			fail(w, 400, err)
+			failProxyError(w, err)
 		}
 		return
 	}
+	defer release()
 	// 默认走极速端到端探测（不阻塞下载/扫描锁、不启动 tdl 子进程），按需再校验 RPC 会话。
 	if !checkSession && s.api.Mode() == "tdl" {
 		res := tdl.QuickTest(r.Context(), raw)
-		res.RPCOK = online && res.DCOK && raw == s.currentProxy()
+		res.RPCOK = online && res.DCOK && (s.proxyProf.Mode == proxy.ModeBuiltin || raw == s.currentProxy())
 		respond(w, res, nil)
 		return
 	}
@@ -316,15 +379,16 @@ func (s *Server) currentProxy() string {
 
 func (s *Server) speedProxy(w http.ResponseWriter, r *http.Request) {
 	if !s.speedMu.TryLock() {
-		fail(w, 409, errors.New("已有代理测速正在进行，请稍候"))
+		failCode(w, 409, proxy.CodeSwitchBusy, "已有代理测速正在进行，请稍候")
 		return
 	}
 	defer s.speedMu.Unlock()
-	raw, _, _, err := s.resolveProxyForTest(r)
+	raw, release, _, _, err := s.resolveProxyForTest(r)
 	if err != nil {
-		fail(w, 400, err)
+		failProxyError(w, err)
 		return
 	}
+	defer release()
 	if s.api.Mode() != "tdl" {
 		respond(w, tdl.SpeedTestResult{Direct: raw == "", ProxyOK: raw != "", DCOK: true, RTTMS: 42, Bytes: 5 << 20, DurationMS: 1000, SpeedBPS: 5 << 20, Endpoint: "mock"}, nil)
 		return

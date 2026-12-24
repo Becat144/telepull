@@ -2,12 +2,13 @@
 import { ask } from './confirm'
 import { computed, onMounted, ref, watch } from 'vue'
 import {
-  ArrowUpToLine, CloudDownload, Copy, Film, MoreHorizontal,
+  ArrowUpToLine, CloudDownload, Copy, Film, FolderSync, MoreHorizontal,
   Pause, Play, RefreshCw, RotateCcw, Search, Square, Trash2, X,
 } from 'lucide-vue-next'
-import { api, bytes, dashboard, duration, live, notify, onPush, percent, post, query, refresh, repeat, run, usePage, when } from './api'
-import { reasons, statuses, type Task } from './models'
+import { api, bytes, bytesFixed, dashboard, duration, live, notify, onPush, percent, post, query, rate, refresh, repeat, run, usePage, when } from './api'
+import { reasons, statuses, type ReorgSummary, type Task } from './models'
 import Pager from './Pager.vue'
+import ReorgDialog from './ReorgDialog.vue'
 
 type Scope = 'active' | 'history'
 const initStatus = new URLSearchParams(location.search).get('status') || ''
@@ -28,6 +29,31 @@ const tasks = computed(() => rows.value.map(row => ({ ...row, ...live.value.get(
 const selected = ref<number[]>([])
 const busy = ref(false)
 const openMenuId = ref<number | null>(null)
+const reorgPreview = ref<ReorgSummary>()
+
+async function previewReorg() {
+  if (busy.value) return
+  busy.value = true
+  await run(async () => {
+    const sid = source.value ? Number(source.value) : 0
+    reorgPreview.value = await post<ReorgSummary>('archive/reorg', { dry_run: true, source_id: sid })
+  })
+  busy.value = false
+}
+
+async function executeReorg() {
+  if (busy.value) return
+  busy.value = true
+  await run(async () => {
+    const sid = source.value ? Number(source.value) : 0
+    const res = await post<ReorgSummary>('archive/reorg', { dry_run: false, source_id: sid })
+    reorgPreview.value = res
+    await load()
+    await refresh()
+    notify(`已完成整理：移动 ${res.renamed} 项，刷新 ${res.refreshed} 项，跳过 ${res.skipped} 项`)
+  })
+  busy.value = false
+}
 const nowSec = ref(Date.now() / 1000)
 
 // 模态框状态：全局暂停、已完成任务重新下载策略、删除记录/本地文件分级
@@ -408,9 +434,16 @@ async function batchRetry() {
   }, '已触发选中失败任务智能重试')
   busy.value = false
 }
+function closeModalOnBackdrop(e: MouseEvent, dlg?: HTMLDialogElement) {
+  if (!dlg || e.target !== dlg) return
+  const rect = dlg.getBoundingClientRect()
+  if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
+    dlg.close()
+  }
+}
 </script>
 <template>
-  <div class="stack" @click="openMenuId = null">
+  <div class="stack page-view" @click="openMenuId = null">
     <div class="page-head">
       <div>
         <span class="eyebrow">飞牛应用 · 任务调度</span>
@@ -427,6 +460,9 @@ async function batchRetry() {
           <RotateCcw />重试全部失败 ({{ dashboard?.counts?.failed }})
         </button>
         <button :disabled="loading" @click="load()"><RefreshCw />刷新</button>
+        <button v-if="scope === 'history' && (dashboard?.counts?.completed || 0) > 0" :disabled="busy" @click="previewReorg">
+          <FolderSync />按规则整理已下载
+        </button>
         <button v-if="scope === 'history' && (dashboard?.counts?.completed || 0) > 0" class="btn-danger" :disabled="busy" @click="clearAllCompletedRecords">
           <Trash2 />清空已完成记录
         </button>
@@ -486,7 +522,7 @@ async function batchRetry() {
 
       <!-- 批量选择工具栏 -->
       <div class="row selection" :class="{ active: selected.length > 0 }">
-        <label class="check">
+        <label class="check check-select">
           <input type="checkbox" :checked="all" :indeterminate="!!selected.length && !all" :disabled="!rows.length" @change="toggleAll">
           {{ selected.length ? '已选 ' + selected.length + ' 项' : '本页全选' }}
         </label>
@@ -527,10 +563,10 @@ async function batchRetry() {
           <progress v-if="['downloading', 'moving', 'paused'].includes(t.status)" :value="percent(t.downloaded_bytes, t.file_size)" max="100" />
 
           <div class="row split" style="margin-top:6px">
-            <small>
-              {{ t.status === 'completed' ? bytes(t.file_size) : bytes(t.downloaded_bytes) + ' / ' + bytes(t.file_size) + ' · ' + percent(t.downloaded_bytes, t.file_size) + '%' }}
+            <small class="tabular">
+              {{ t.status === 'completed' ? bytes(t.file_size) : bytesFixed(t.downloaded_bytes) + ' / ' + bytes(t.file_size) + ' · ' + percent(t.downloaded_bytes, t.file_size) + '%' }}
               <template v-if="t.status === 'downloading'">
-                · {{ bytes(t.speed_bps) }}/s · {{ t.eta_sec && t.eta_sec > 0 ? '剩余 ' + duration(t.eta_sec) : '估算中…' }}
+                · {{ rate(t.speed_bps) }} · {{ t.eta_sec && t.eta_sec > 0 ? '剩余 ' + duration(t.eta_sec) : '估算中…' }}
                 <template v-if="t.stall_retry_count"> · 自动重连 {{ t.stall_retry_count }} 次</template>
               </template>
               <template v-if="t.status === 'moving'"> · 正在校验完整性并写入归档目录与 NFO…</template>
@@ -631,7 +667,7 @@ async function batchRetry() {
     </section>
 
     <!-- 模态框 1：人性化全局暂停选项 -->
-    <dialog ref="pauseModal" class="two-factor" aria-label="暂停下载队列" @cancel.prevent="pauseModal?.close()">
+    <dialog ref="pauseModal" class="two-factor" aria-label="暂停下载队列" @cancel.prevent="pauseModal?.close()" @click="closeModalOnBackdrop($event, pauseModal)">
       <form class="stack" @submit.prevent="confirmGlobalPause">
         <h2>暂停下载队列</h2>
         <small>当前有 {{ dashboard?.counts?.downloading || 0 }} 个文件正在传输，请选择暂停方式：</small>
@@ -667,7 +703,7 @@ async function batchRetry() {
     </dialog>
 
     <!-- 模态框 2：已完成任务重新下载策略二选一 -->
-    <dialog ref="redownloadModal" class="two-factor" aria-label="重新下载方式" @cancel.prevent="redownloadModal?.close()">
+    <dialog ref="redownloadModal" class="two-factor" aria-label="重新下载方式" @cancel.prevent="redownloadModal?.close()" @click="closeModalOnBackdrop($event, redownloadModal)">
       <form class="stack" @submit.prevent="confirmCompletedRedownload">
         <h2>重新下载已归档视频</h2>
         <small>已选 {{ redownloadTargets.length }} 个已完成任务，请选择落盘处理方式：</small>
@@ -695,7 +731,7 @@ async function batchRetry() {
     </dialog>
 
     <!-- 模态框 3：删除记录与物理文件分级 -->
-    <dialog ref="deleteModal" class="two-factor" aria-label="删除任务记录" @cancel.prevent="deleteModal?.close()">
+    <dialog ref="deleteModal" class="two-factor" aria-label="删除任务记录" @cancel.prevent="deleteModal?.close()" @click="closeModalOnBackdrop($event, deleteModal)">
       <form class="stack" @submit.prevent="confirmDeleteRecords">
         <h2>删除 {{ deleteTargets.length }} 条任务记录</h2>
         <small>默认仅清理队列列表记录，您可以按需选择是否一并清理 NAS 上的本地归档文件：</small>
@@ -722,6 +758,14 @@ async function batchRetry() {
         </div>
       </form>
     </dialog>
+
+    <ReorgDialog
+      :summary="reorgPreview"
+      title="已下载文件按规则整理"
+      :busy="busy"
+      @confirm="executeReorg"
+      @close="reorgPreview = undefined"
+    />
   </div>
 </template>
 <style scoped>

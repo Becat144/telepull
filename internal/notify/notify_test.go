@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
 )
 
@@ -127,5 +129,67 @@ func TestUpdateConfigReceiverChangeDropsPendingBatch(t *testing.T) {
 	defer mgr.mu.Unlock()
 	if len(mgr.pending) != 0 || mgr.flushTimer != nil {
 		t.Fatalf("变更接收方后未清空待汇总批次: pending=%d timer=%v", len(mgr.pending), mgr.flushTimer != nil)
+	}
+}
+
+type fakeProxyProvider struct {
+	acquire func(context.Context) (*proxy.Lease, error)
+}
+
+func (f fakeProxyProvider) Acquire(ctx context.Context) (*proxy.Lease, error) {
+	return f.acquire(ctx)
+}
+
+func TestNotifyProxyProviderFailClosedAndRelease(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(nil, nil)
+	defer mgr.Close()
+	mgr.TelegramBase = srv.URL
+
+	cfg := Config{
+		Enabled:          true,
+		TelegramEnabled:  true,
+		TelegramBotToken: "123456:ABCDEF_secret_token_value",
+		TelegramChatID:   "12345",
+		TelegramUseProxy: true,
+		Events:           []string{"completed"},
+	}
+
+	// 内置代理不可用时，必须直接失败，绝不回退直连
+	mgr.SetProxyProvider(fakeProxyProvider{
+		acquire: func(context.Context) (*proxy.Lease, error) {
+			return nil, proxy.ErrProxyUnavailable
+		},
+	})
+	if err := mgr.sendTelegram(context.Background(), cfg, "hi"); err == nil {
+		t.Fatal("expected error when proxy provider unavailable")
+	}
+	if hits.Load() != 0 {
+		t.Fatal("notify fell back to direct connection when proxy unavailable")
+	}
+
+	// 返回直连 Lease 时，必须调用一次 Release
+	var released atomic.Int32
+	mgr.SetProxyProvider(fakeProxyProvider{
+		acquire: func(context.Context) (*proxy.Lease, error) {
+			return &proxy.Lease{
+				URL:     "",
+				Mode:    proxy.ModeDirect,
+				Release: func() { released.Add(1) },
+			}, nil
+		},
+	})
+	if err := mgr.sendTelegram(context.Background(), cfg, "hi"); err != nil {
+		t.Fatalf("unexpected sendTelegram error: %v", err)
+	}
+	if released.Load() != 1 || hits.Load() != 1 {
+		t.Fatalf("expected 1 hit and 1 release, got hits=%d released=%d", hits.Load(), released.Load())
 	}
 }
