@@ -119,12 +119,23 @@ func trustedExecutable(path string) (string, error) {
 	return real, nil
 }
 
+var defaultFFmpegCandidates = []string{
+	"/usr/bin/ffmpeg",
+	"/usr/local/bin/ffmpeg",
+	"/usr/trim/bin/ffmpeg",
+	"/var/packages/ffmpeg7/target/bin/ffmpeg",
+	"/var/packages/ffmpeg6/target/bin/ffmpeg",
+	"/var/packages/ffmpeg/target/bin/ffmpeg",
+	"/var/packages/VideoStation/target/bin/ffmpeg",
+	"/var/packages/CodecPack/target/pack/bin/ffmpeg",
+}
+
 // DiscoverFFmpeg 显式路径校验失败时直接报错，自动探测失败可由媒体模块降级。
 func DiscoverFFmpeg(customPath string) (string, error) {
 	if customPath != "" {
 		return trustedExecutable(customPath)
 	}
-	for _, p := range []string{"/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/trim/bin/ffmpeg"} {
+	for _, p := range defaultFFmpegCandidates {
 		if path, err := trustedExecutable(p); err == nil {
 			return path, nil
 		}

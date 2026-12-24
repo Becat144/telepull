@@ -1,0 +1,55 @@
+[
+  {
+    "step_title": "初始化 TG 视频下载器",
+    "items": [
+      {
+        "type": "password",
+        "desc": "设置 Web 管理台初始管理员密码（必填，1~72 字节，首次启动后自动销毁安装明文）",
+        "subitems": [
+          {
+            "key": "wizard_admin_password",
+            "desc": "初始管理员密码",
+            "defaultValue": "",
+            "validator": {
+              "allowBlank": false,
+              "minLength": 1,
+              "maxLength": 72
+            }
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "默认下载共享文件夹名称（不存在时群晖将自动创建并授予 sc-tg-syno-dl 读写权限；后续可在控制面板授权 video 等其他共享目录）",
+        "subitems": [
+          {
+            "key": "wizard_download_share",
+            "desc": "默认共享文件夹",
+            "defaultValue": "tg-downloads",
+            "validator": {
+              "allowBlank": false,
+              "regex": {
+                "expr": "/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/",
+                "errorText": "仅限字母、数字、点、下划线或连字符（1~32 位，以字母或数字开头）"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "无鉴权代理地址（可选，如 socks5://192.168.1.10:1080；直连留空，带账号密码的代理请安装后在 Web 管理台设置）",
+        "subitems": [
+          {
+            "key": "wizard_proxy_url",
+            "desc": "代理地址（可选）",
+            "defaultValue": "",
+            "validator": {
+              "allowBlank": true
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

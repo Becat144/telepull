@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "SYNO.SDS._ThirdParty.App.tg_syno_dl": {
+      "type": "url",
+      "allUsers": false,
+      "title": "TG 视频下载器",
+      "desc": "Telegram 视频自动同步、#标签 分流与媒体库归档管理台",
+      "icon": "images/icon_{0}.png",
+      "protocol": "http",
+      "port": "18880",
+      "url": "/"
+    }
+  }
+}

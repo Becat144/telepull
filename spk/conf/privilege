@@ -1,0 +1,7 @@
+{
+  "defaults": {
+    "run-as": "package"
+  },
+  "username": "sc-tg-syno-dl",
+  "groupname": "sc-tg-syno-dl"
+}

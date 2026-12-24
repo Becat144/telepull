@@ -1,0 +1,71 @@
+#!/bin/bash
+set +x
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+fail() {
+    printf '%s\n' "$1" > "${SYNOPKG_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+}
+
+[[ ${SYNOPKG_PKGVAR:-} == /* && $SYNOPKG_PKGVAR != / ]] || fail '群晖套件数据目录 SYNOPKG_PKGVAR 无效'
+
+status=${SYNOPKG_PKG_STATUS:-INSTALL}
+pw=${wizard_admin_password:-}
+share=${wizard_download_share:-}
+proxy=${wizard_proxy_url:-}
+unset wizard_admin_password wizard_proxy_url
+
+state="$SYNOPKG_PKGVAR/state"
+mkdir -p -m 0700 -- "$state"
+
+if [[ -n $share ]]; then
+    [[ $share =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || fail '默认共享文件夹名称不合法'
+    printf '%s\n' "$share" > "$state/default_share"
+    chmod 0600 "$state/default_share" 2>/dev/null || true
+elif [[ ! -f "$state/default_share" ]]; then
+    printf '%s\n' "tg-downloads" > "$state/default_share"
+    chmod 0600 "$state/default_share" 2>/dev/null || true
+fi
+
+if [[ -z $pw ]]; then
+    if [[ $status == UPGRADE || -f "$state/db/app.db" ]]; then
+        exit 0
+    fi
+    fail '首次安装必须设置初始 Web 管理员密码'
+fi
+
+[[ $pw =~ [^[:space:]] && ${#pw} -le 72 ]] || fail '管理密码不能为空白或超过 72 字节'
+if [[ -n $proxy ]]; then
+    pattern='^(socks5|https?)://([a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):([0-9]{1,5})/?$'
+    [[ $proxy =~ $pattern ]] && (( 10#${BASH_REMATCH[3]} > 0 && 10#${BASH_REMATCH[3]} <= 65535 )) ||
+        fail '请输入不含凭据的代理地址和有效端口'
+fi
+
+json_string() {
+    local s=$1 i ch
+    printf '"'
+    for ((i=0; i<${#s}; i++)); do
+        ch=${s:i:1}
+        case $ch in
+            '"'|'\') printf '\\%s' "$ch" ;;
+            [[:cntrl:]]) printf '\\u%04x' "'$ch" ;;
+            *) printf '%s' "$ch" ;;
+        esac
+    done
+    printf '"'
+}
+
+tmp=$(mktemp "$state/.init.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+{
+    printf '{"admin_password":'
+    json_string "$pw"
+    printf ',"proxy_url":'
+    json_string "$proxy"
+    printf '}\n'
+} > "$tmp"
+chmod 0600 "$tmp" 2>/dev/null || true
+mv -f -- "$tmp" "$state/init.json"
+exit 0

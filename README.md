@@ -4,6 +4,8 @@
 
 **首次部署**建议先用少量测试视频走通 [安装与授权](#安装与授权)、[HTTPS 访问](#https-访问) 和 [实机验收](#phase-0-实机验收)，再开启大批量历史扫描。
 
+> **群晖 Synology DSM 7 用户**：现已支持群晖套件中心原生 `.spk` 手动安装包（`x86_64` / `arm64` 双架构，免 Docker），完整的群晖安装向导、共享文件夹「系统内部帐号」授权、群晖反向代理 WebSocket 配置与运维说明请参阅 **[《群晖 Synology DSM 7 安装与使用指南》(docs/synology-dsm7-guide.md)](docs/synology-dsm7-guide.md)**。
+
 ## 工作方式
 
 - Vue 3 管理台通过 REST 和 WebSocket 访问 Go 服务。Vite 构建结果嵌入单个服务程序，无需在 NAS 上安装 Node.js、Python 或 Docker。
@@ -177,6 +179,18 @@ bash scripts/build-fpk.sh --arch x86 --version 2.0.0 --tdl-cache-dir /opt/tdl-ca
 - 暂存目录为 `dist/stage-x86/` 与 `dist/stage-arm/`，每次重新生成。结果为 `dist/tg-fnos-dl-2.0.0-x86.fpk` 和 `dist/tg-fnos-dl-2.0.0-arm.fpk`。构建日志包含精确字节数与 SHA-256。时间戳会使不同构建的摘要变化。
 - 有 `fnpack` 时调用官方构建命令。未配置开发者证书时使用支持 `--nosign` 的版本进行本地调试。Windows 下未签名包会重写 Linux 执行权限。缺少 `fnpack` 时按同样的双层压缩结构生成未签名包，外层清单校验内层 `app.tgz`。
 - **未签名包仅供本地测试。** 正式发布请在 Linux 上按[飞牛签名指南](https://developer.fnnas.com/docs/quick-started/app-signing/)配置证书后重新构建并实机复测。也可以在 Linux 上从已准备好执行权限的暂存目录运行 `fnpack build --directory dist/stage-x86` 或 `fnpack build --directory dist/stage-arm`。请勿修改签名后的包。
+
+### 构建群晖 DSM 7 双架构安装包 (`.spk`)
+
+与飞牛 `.fpk` 共用 `dist/tdl-cache/v0.20.4/` 缓存，无需额外依赖即可生成 `dist/tg-syno-dl-2.0.0-x86_64.spk` 与 `dist/tg-syno-dl-2.0.0-arm64.spk`，详见[群晖 DSM 7 安装与使用指南](docs/synology-dsm7-guide.md)：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-spk.ps1 -Arch all
+```
+
+```bash
+bash scripts/build-spk.sh --arch all
+```
 
 ## 运维与恢复
 

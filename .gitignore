@@ -2,6 +2,7 @@
 /bin/
 /dist/
 /*.fpk
+/*.spk
 /tg-fnos-dl
 /tg-fnos-dl.exe
 /fpk/app/bin/tg-fnos-dl

@@ -1,0 +1,192 @@
+#!/bin/bash
+set -euo pipefail
+umask 022
+unset wizard_admin_password wizard_proxy_url
+
+pkgdest="${SYNOPKG_PKGDEST:-/var/packages/tg-syno-dl/target}"
+pkgvar="${SYNOPKG_PKGVAR:-/var/packages/tg-syno-dl/var}"
+[[ $pkgvar == /* && $pkgvar != / && $pkgdest == /* ]] || exit 1
+
+fail() {
+    printf '%s\n' "$1" > "${SYNOPKG_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+}
+
+mkdir -p -m 0700 -- "$pkgvar/state"
+state="$(realpath -e -- "$pkgvar/state")"
+pidfile="$state/app.pid"
+bin="$(realpath -m -- "$pkgdest/bin/tg-fnos-dl")"
+tdl_bin="$(realpath -m -- "$pkgdest/bin/tdl")"
+
+matches() {
+    local exe action
+    [[ $1 =~ ^[1-9][0-9]*$ && $1 != 1 && -r /proc/$1/cmdline ]] || return 1
+    {
+        IFS= read -r -d '' exe && IFS= read -r -d '' action &&
+            [[ ( $exe == "$bin" || $exe == "$pkgdest/bin/tg-fnos-dl" ) && $action == serve ]]
+    } 2>/dev/null < "/proc/$1/cmdline"
+}
+
+running() {
+    [[ -f $pidfile ]] && pid=$(<"$pidfile") && matches "$pid"
+}
+
+load_service_env() {
+    SERVICE_PORT="18880"
+    EXTRA_SHARE_PATHS=""
+    local envfile="$state/service.env" line key val
+    [[ -f $envfile && ! -L $envfile ]] || return 0
+    while IFS= read -r line || [[ -n $line ]]; do
+        line="${line%%#*}"
+        [[ $line =~ ^[[:space:]]*([A-Z_]+)[[:space:]]*=[[:space:]]*(.*)[[:space:]]*$ ]] || continue
+        key="${BASH_REMATCH[1]}"
+        val="${BASH_REMATCH[2]}"
+        val="${val#\"}"
+        val="${val%\"}"
+        val="${val#\'}"
+        val="${val%\'}"
+        case $key in
+            SERVICE_PORT)
+                [[ $val =~ ^[0-9]{1,5}$ ]] && (( 10#$val > 0 && 10#$val <= 65535 )) && SERVICE_PORT="$val"
+                ;;
+            EXTRA_SHARE_PATHS)
+                EXTRA_SHARE_PATHS="$val"
+                ;;
+        esac
+    done < "$envfile"
+}
+
+discover_shares() {
+    local def_share="tg-downloads"
+    if [[ -f "$state/default_share" && ! -L "$state/default_share" ]]; then
+        IFS= read -r def_share < "$state/default_share" || true
+        def_share="${def_share//$'\r'/}"
+        [[ -n $def_share ]] || def_share="tg-downloads"
+    fi
+
+    local -a found=()
+    local -A seen=()
+    add_share() {
+        local candidate=$1 real
+        [[ -n $candidate && -d $candidate && ! -L $candidate && -r $candidate && -w $candidate && -x $candidate ]] || return 0
+        real="$(realpath -e -- "$candidate" 2>/dev/null)" || return 0
+        [[ $real != / && -z ${seen[$real]:-} ]] || return 0
+        seen[$real]=1
+        found+=("$real")
+    }
+
+    shopt -s nullglob
+    local vroot="${SYNO_VOLUME_ROOT:-}" vol dir base
+    for vol in "$vroot"/volume[0-9]* "$vroot"/volumeUSB[0-9]* "$vroot"/volumeSATA[0-9]*; do
+        [[ -d $vol ]] || continue
+        add_share "$vol/$def_share"
+    done
+
+    for vol in "$vroot"/volume[0-9]* "$vroot"/volumeUSB[0-9]* "$vroot"/volumeSATA[0-9]*; do
+        [[ -d $vol ]] || continue
+        for dir in "$vol"/*; do
+            [[ -d $dir && ! -L $dir ]] || continue
+            base="${dir##*/}"
+            case ${base,,} in
+                .*|'@'*|'#'*|"lost+found"|aquota.*|synoquota.db|homes|home)
+                    continue
+                    ;;
+            esac
+            add_share "$dir"
+        done
+    done
+    shopt -u nullglob
+
+    if [[ -n ${EXTRA_SHARE_PATHS:-} ]]; then
+        local IFS=':' extra
+        for extra in $EXTRA_SHARE_PATHS; do
+            add_share "$extra"
+        done
+    fi
+
+    local joined="" p
+    for p in "${found[@]}"; do
+        joined="${joined:+$joined:}$p"
+    done
+    printf '%s' "$joined"
+}
+
+health_ok() {
+    local url="http://127.0.0.1:$1/api/health"
+    if command -v curl >/dev/null 2>&1; then
+        curl --noproxy '*' -fs --max-time 1 "$url" >/dev/null 2>&1
+    elif command -v wget >/dev/null 2>&1; then
+        wget --no-proxy -q -T 1 -O /dev/null "$url" >/dev/null 2>&1
+    else
+        return 0
+    fi
+}
+
+stop() {
+    if [[ -f $pidfile ]] && pid=$(<"$pidfile") && matches "$pid"; then
+        kill -TERM "$pid" 2>/dev/null || ! matches "$pid" || fail '无法停止 TG 视频下载器服务'
+        for ((i=0; i<15; i++)); do
+            matches "$pid" || break
+            sleep 1
+        done
+        if matches "$pid"; then
+            kill -KILL -- "-$pid" 2>/dev/null || ! matches "$pid" || fail '无法终止服务进程组'
+        fi
+    fi
+    rm -f -- "$pidfile"
+}
+
+start() {
+    if running; then return 0; fi
+    stop
+    mkdir -p -m 0700 -- "$state"/{db,tdl_home,tmp,logs}
+    load_service_env
+
+    export APP_ENV=production
+    export SYNO_ACL_TOLERANT=1
+    export TRIM_PKGVAR="$state"
+    export TDL_BIN="$tdl_bin"
+    export TRIM_SERVICE_PORT="$SERVICE_PORT"
+    export TRIM_DATA_SHARE_PATHS="$(discover_shares)"
+    unset TRIM_GATEWAY_SOCKET TRIM_GATEWAY_PREFIX
+
+    [[ -x $bin && -x $TDL_BIN ]] || fail '主程序或 tdl 缺少可执行权限'
+
+    setsid "$bin" serve 9>&- </dev/null >/dev/null 2>>"$state/logs/stderr.log" &
+    pid=$!
+    printf '%s\n' "$pid" > "$pidfile" || { kill -TERM "$pid" 2>/dev/null || true; exit 1; }
+    chmod 0600 "$pidfile" 2>/dev/null || true
+
+    for ((i=0; i<60; i++)); do
+        kill -0 "$pid" 2>/dev/null || break
+        if matches "$pid" && health_ok "$TRIM_SERVICE_PORT" && matches "$pid"; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    stop
+    fail "服务启动失败，请检查端口 $TRIM_SERVICE_PORT 是否被占用，或查看日志 $state/logs/app.log"
+}
+
+case ${1:-} in
+    status)
+        running || exit 3
+        ;;
+    log)
+        printf '%s\n' "$state/logs/app.log"
+        ;;
+    start|stop)
+        exec 9>"$state/app.lock"
+        flock -x 9
+        "$1"
+        ;;
+    restart)
+        exec 9>"$state/app.lock"
+        flock -x 9
+        stop
+        start
+        ;;
+    *)
+        exit 1
+        ;;
+esac

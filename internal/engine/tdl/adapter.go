@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/childproc"
@@ -87,15 +88,8 @@ func (a *Adapter) Version(ctx context.Context) (string, error) {
 }
 
 func privateDir(path string) error {
-	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+	if err := config.EnsurePrivateDir(path); err != nil {
 		return errors.New("tdl 私有目录无效")
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0700 {
-		return os.Chmod(path, 0700)
 	}
 	return nil
 }
@@ -227,13 +221,13 @@ func (a *Adapter) execute(ctx context.Context, ns, proxy string, opt *invocation
 		if err = os.Symlink("/proc/self/fd/2", logPath); err != nil {
 			return nil, err
 		}
-		if err = os.Chmod(logs, 0500); err != nil {
+		if err = os.Chmod(logs, 0500); err != nil && !(config.SynoACLTolerant() && errors.Is(err, syscall.EPERM)) {
 			return nil, err
 		}
 	}
 	defer func() {
 		if runtime.GOOS == "linux" {
-			if e := os.Chmod(logs, 0700); e != nil && err == nil {
+			if e := os.Chmod(logs, 0700); e != nil && !(config.SynoACLTolerant() && errors.Is(e, syscall.EPERM)) && err == nil {
 				err = e
 			}
 		}

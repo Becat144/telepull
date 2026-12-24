@@ -1,0 +1,36 @@
+#!/bin/bash
+set +x
+set -euo pipefail
+export LC_ALL=C
+
+fail() {
+    printf '%s\n' "$1" > "${SYNOPKG_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+}
+
+status=${SYNOPKG_PKG_STATUS:-INSTALL}
+pw=${wizard_admin_password:-}
+share=${wizard_download_share:-}
+proxy=${wizard_proxy_url:-}
+unset wizard_admin_password wizard_proxy_url
+
+if [[ $status != UPGRADE || -n $pw ]]; then
+    [[ $pw =~ [^[:space:]] && ${#pw} -le 72 ]] || fail '管理密码不能为空白，且 UTF-8 长度不能超过 72 字节'
+fi
+
+if [[ $status != UPGRADE || -n $share ]]; then
+    [[ $share =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || fail '默认共享文件夹名称不合法（仅限 1~32 位字母、数字、点、下划线或连字符）'
+    case ${share,,} in
+        homes|home|docker|web|surveillance|netbackup)
+            fail '请勿使用群晖系统保留的共享文件夹名称，建议使用 tg-downloads'
+            ;;
+    esac
+fi
+
+if [[ -n $proxy ]]; then
+    pattern='^(socks5|https?)://([a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):([0-9]{1,5})/?$'
+    [[ $proxy =~ $pattern ]] && (( 10#${BASH_REMATCH[3]} > 0 && 10#${BASH_REMATCH[3]} <= 65535 )) ||
+        fail '请输入不含账号密码的代理地址与有效端口（如 socks5://192.168.1.10:1080）'
+fi
+
+exit 0

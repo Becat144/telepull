@@ -1,0 +1,15 @@
+{
+  "data-share": {
+    "shares": [
+      {
+        "name": "{{wizard_download_share}}",
+        "permission": {
+          "rw": ["sc-tg-syno-dl"]
+        }
+      }
+    ]
+  },
+  "port-config": {
+    "protocol-file": "conf/tg-syno-dl.sc"
+  }
+}

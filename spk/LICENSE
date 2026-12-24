@@ -1,0 +1,14 @@
+TG 视频下载器 (tg-syno-dl) 群晖 DSM 7 安装说明与开源许可声明
+
+1. 使用须知
+本套件用于同步个人有权访问和保存的 Telegram 频道、群组与收藏夹视频，无需申请 Telegram api_id / api_hash，采用本地单管理员登录与专属低权限系统内部账号 (sc-tg-syno-dl) 运行。
+请遵守所在地法律法规与版权要求，勿将 Web 管理端口（默认 TCP 18880）在无访问控制的情况下直接暴露至公网，推荐配合群晖内置 HTTPS 反向代理访问。
+
+2. 第三方开源组件许可 (GNU AGPL v3)
+本安装包按架构随附未经修改的第三方命令行组件 iyear/tdl v0.20.4（安装后位于 /var/packages/tg-syno-dl/target/bin/tdl，由主服务通过独立子进程调用）。
+iyear/tdl 适用 GNU Affero General Public License v3.0 (GNU AGPL v3)：
+- 官方发布页：https://github.com/iyear/tdl/releases/tag/v0.20.4
+- 对应版本源码：https://github.com/iyear/tdl/tree/v0.20.4
+- 完整许可证正文与 SHA-256 校验说明随包安装于：
+  /var/packages/tg-syno-dl/target/THIRD_PARTY_LICENSES/tdl-LICENSE
+  /var/packages/tg-syno-dl/target/THIRD_PARTY_LICENSES/NOTICE.txt

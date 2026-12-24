@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 type Config struct {
@@ -32,6 +33,34 @@ func envOr(name, fallback string) string {
 		return s
 	}
 	return fallback
+}
+
+// SynoACLTolerant 表示是否启用群晖 DSM 7 SynoACL 私有目录权限容错（仅在群晖套件启动脚本中显式开启）。
+func SynoACLTolerant() bool {
+	v := strings.TrimSpace(os.Getenv("SYNO_ACL_TOLERANT"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// EnsurePrivateDir 创建并校验无符号链接的私有目录；在群晖 SynoACL 卷上允许属主为当前套件用户的 EPERM 降级。
+func EnsurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("状态目录无效 %s", dir)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0700 {
+		if err := os.Chmod(dir, 0700); err != nil {
+			if !(SynoACLTolerant() && errors.Is(err, syscall.EPERM) && ownedBySelf(info)) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func Load() (Config, error) {
@@ -99,21 +128,8 @@ func Load() (Config, error) {
 		c.DefaultTarget = c.AllowedRoots[0]
 	}
 	for _, sub := range []string{"", "db", "tdl_home", "tmp", "logs"} {
-		dir := filepath.Join(c.PkgVar, sub)
-		if err := os.MkdirAll(dir, 0700); err != nil {
+		if err := EnsurePrivateDir(filepath.Join(c.PkgVar, sub)); err != nil {
 			return Config{}, err
-		}
-		info, err := os.Lstat(dir)
-		if err != nil {
-			return Config{}, err
-		}
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return Config{}, fmt.Errorf("状态目录无效 %s", dir)
-		}
-		if runtime.GOOS != "windows" && info.Mode().Perm() != 0700 {
-			if err := os.Chmod(dir, 0700); err != nil {
-				return Config{}, err
-			}
 		}
 	}
 	c.SecretKey, err = loadKey(filepath.Join(c.PkgVar, "secret.key"))
@@ -130,8 +146,14 @@ func readPrivate(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	// 拒绝任何同组或其他用户访问位；兼容 fnOS @appdata 安装/升级后将私有文件规范为 0700 的行为。
-	if !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+	// 群晖 DSM 7 若开启 SynoACL 继承掩码，显式启用 SYNO_ACL_TOLERANT=1 时校验文件属主为当前套件专用账号。
+	if !info.Mode().IsRegular() {
 		return nil, errors.New("私有文件类型或权限不安全")
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		if !(SynoACLTolerant() && ownedBySelf(info)) {
+			return nil, errors.New("私有文件类型或权限不安全")
+		}
 	}
 	f, err := os.Open(path)
 	if err != nil {

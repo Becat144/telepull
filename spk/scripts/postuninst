@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+# 绝不删除用户共享文件夹中已归档的视频、封面或 NFO。
+exit 0

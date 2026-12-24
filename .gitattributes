@@ -2,5 +2,11 @@
 fpk/cmd/* text eol=lf
 fpk/manifest text eol=lf
 fpk/THIRD_PARTY_LICENSES/* text eol=lf
+spk/INFO text eol=lf
+spk/LICENSE text eol=lf
+spk/conf/* text eol=lf
+spk/WIZARD_UIFILES/* text eol=lf
+spk/scripts/* text eol=lf
+spk/app/ui/config text eol=lf
 *.PNG binary
 *.png binary

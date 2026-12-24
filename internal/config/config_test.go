@@ -15,7 +15,7 @@ import (
 func env(t *testing.T) string {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "state")
-	for _, name := range []string{"APP_ENV", "TRIM_DATA_SHARE_PATHS", "TRIM_SERVICE_PORT", "TDL_BIN", "ENGINE_MODE", "TLS_CERT_FILE", "TLS_KEY_FILE", "TLS_AUTO_SELF_SIGNED"} {
+	for _, name := range []string{"APP_ENV", "TRIM_DATA_SHARE_PATHS", "TRIM_SERVICE_PORT", "TDL_BIN", "ENGINE_MODE", "TLS_CERT_FILE", "TLS_KEY_FILE", "TLS_AUTO_SELF_SIGNED", "SYNO_ACL_TOLERANT"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("TRIM_PKGVAR", root)
@@ -335,5 +335,41 @@ func TestDiscoverFFmpeg(t *testing.T) {
 	t.Setenv("PATH", dir)
 	if got, err := DiscoverFFmpeg(""); err != nil || got == "" {
 		t.Fatalf("自动探测失败 %v", err)
+	}
+	for _, want := range []string{
+		"/var/packages/ffmpeg7/target/bin/ffmpeg",
+		"/var/packages/ffmpeg6/target/bin/ffmpeg",
+		"/var/packages/VideoStation/target/bin/ffmpeg",
+	} {
+		if !slices.Contains(defaultFFmpegCandidates, want) {
+			t.Errorf("缺少群晖 FFmpeg 候选路径 %s", want)
+		}
+	}
+}
+
+func TestSynoACLTolerant(t *testing.T) {
+	root := env(t)
+	if SynoACLTolerant() {
+		t.Fatal("默认不应开启群晖 ACL 容错模式")
+	}
+	t.Setenv("SYNO_ACL_TOLERANT", "1")
+	if !SynoACLTolerant() {
+		t.Fatal("应识别 SYNO_ACL_TOLERANT=1")
+	}
+	c := mustLoad(t)
+	sub := filepath.Join(root, "syno_sub")
+	if err := EnsurePrivateDir(sub); err != nil {
+		t.Fatalf("EnsurePrivateDir 失败: %v", err)
+	}
+	p := filepath.Join(root, "init.json")
+	write(t, p, `{"admin_password":"syno-acl-password"}`)
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(p, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	init, err := c.ConsumeInit(false)
+	if err != nil || init == nil || init.AdminPassword != "syno-acl-password" {
+		t.Fatalf("群晖 ACL 模式下应允许读取当前用户所有的私有文件: %v", err)
 	}
 }
