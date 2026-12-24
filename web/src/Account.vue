@@ -278,7 +278,7 @@ async function logout(namespace: 'control' | 'download') {
         <button
           type="button"
           class="plain link"
-          @click="wizard ? (step = 1) : router.push({ path: '/settings', query: { tab: 'proxy' } })"
+          @click="wizard ? (step = 1) : router.push('/settings/proxy')"
         >
           {{ wizard ? '调整网络设置' : '前往代理设置' }}
         </button>

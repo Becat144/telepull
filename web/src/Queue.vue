@@ -647,7 +647,7 @@ function closeModalOnBackdrop(e: MouseEvent, dlg?: HTMLDialogElement) {
             <span class="pill" :class="t.pause_reason === 'user' ? 'paused' : 'failed'">
               {{ reasons[t.pause_reason] || t.pause_reason || '已暂停' }}
             </span>
-            <RouterLink v-if="t.pause_reason === 'auth_expired' || t.pause_reason === 'account_mismatch'" class="link" to="/settings">
+            <RouterLink v-if="t.pause_reason === 'auth_expired' || t.pause_reason === 'account_mismatch'" class="link" to="/settings/account">
               前往检查账号会话 →
             </RouterLink>
           </div>

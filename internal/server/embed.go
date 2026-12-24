@@ -44,6 +44,7 @@ func (s *Server) spa(w http.ResponseWriter, r *http.Request) {
 			base = s.cfg.GatewayPrefix + "/"
 		}
 		b = bytes.Replace(b, []byte("<head>"), []byte(`<head><base href="`+html.EscapeString(base)+`">`), 1)
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	}
 	if strings.HasPrefix(name, "assets/") {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")

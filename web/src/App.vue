@@ -12,12 +12,14 @@ import Account from './Account.vue'
 import Drawer from './Drawer.vue'
 import QuickDownload from './QuickDownload.vue'
 import { useRoute, useRouter } from 'vue-router'
-import { navigation } from './router'
+import { navGroups, navigation } from './router'
 
 const route = useRoute()
 const router = useRouter()
-const workNav = navigation.slice(0, 4)
-const sysNav = navigation.slice(4)
+const groupedNav = navGroups.map(g => ({
+  ...g,
+  items: navigation.filter(item => item.group === g.key),
+}))
 
 const dark = ref(matchMedia('(prefers-color-scheme:dark)').matches)
 const hideDualTip = ref(false)
@@ -107,21 +109,20 @@ async function resumeDownload() {
         </div>
       </div>
       <nav aria-label="主导航">
-        <div class="nav-section">
-          <span class="nav-label">媒体工作台</span>
-          <RouterLink v-for="item in workNav" :key="item.path" :to="item.path" @click="menu = false">
+        <div v-for="group in groupedNav" :key="group.key" class="nav-section">
+          <span class="nav-label">{{ group.label }}</span>
+          <RouterLink v-for="item in group.items" :key="item.path" :to="item.path" @click="menu = false">
             <component :is="item.icon" />
             <span>{{ item.name }}</span>
             <span v-if="item.path === '/tasks' && dashboard.counts?.downloading" class="nav-badge">
               {{ dashboard.counts.downloading }}
             </span>
-          </RouterLink>
-        </div>
-        <div class="nav-section">
-          <span class="nav-label">系统管理</span>
-          <RouterLink v-for="item in sysNav" :key="item.path" :to="item.path" @click="menu = false">
-            <component :is="item.icon" />
-            <span>{{ item.name }}</span>
+            <i
+              v-else-if="item.path === '/settings/account'"
+              class="nav-dot"
+              :class="{ online: dashboard.telegram.online }"
+              aria-hidden="true"
+            />
           </RouterLink>
         </div>
       </nav>
@@ -133,41 +134,43 @@ async function resumeDownload() {
     </aside>
     <div class="workspace">
       <header class="topbar">
-        <button type="button" class="mobile icon" aria-label="打开导航" @click="menu = true"><Menu /></button>
-        <div class="topbar-title">
-          <h1 class="clip">{{ route.name }}</h1>
-        </div>
-        <button v-if="dashboard.telegram.online" class="primary" type="button" @click="quickOpen = true">
-          <Link2 /><span class="wide">链接下载</span>
-        </button>
-        <button type="button" class="status-chip" @click="dashboard.telegram.online ? router.push('/settings') : (guide = true)">
-          <i :class="{ online: dashboard.telegram.online }" aria-hidden="true" />
-          <Crown v-if="dashboard.telegram.profile?.is_premium" style="width:13px;height:13px;color:var(--amber)" />
-          <span class="clip" style="max-width:128px">
-            {{ dashboard.telegram.online ? (dashboard.telegram.profile?.display_name || 'Telegram 在线') : '未登录' }}
-          </span>
-        </button>
-        <span class="rate" title="当前实时下载速率">
-          <ArrowDownToLine /><span class="rate-val">{{ rate(speed) }}</span>
-        </span>
-        <button type="button" class="icon" :aria-label="dark ? '切换浅色主题' : '切换暗色主题'" :title="dark ? '切换浅色主题' : '切换暗色主题'" @click="theme(true)">
-          <Sun v-if="dark" /><Moon v-else />
-        </button>
-        <a class="icon external" title="在新窗口打开" aria-label="在新窗口打开" :href="currentUrl" target="_blank" rel="noopener">
-          <ExternalLink />
-        </a>
-        <div class="dropdown">
-          <button type="button" class="plain" aria-label="管理员菜单" :aria-expanded="user" @click="user = !user">
-            <CircleUserRound /><span class="wide">管理员</span>
+        <div class="topbar-inner">
+          <button type="button" class="mobile icon" aria-label="打开导航" @click="menu = true"><Menu /></button>
+          <div class="topbar-title">
+            <h1 class="clip">{{ route.name }}</h1>
+          </div>
+          <button v-if="dashboard.telegram.online" class="primary" type="button" @click="quickOpen = true">
+            <Link2 /><span class="wide">链接下载</span>
           </button>
-          <template v-if="user">
-            <button type="button" class="dismiss" aria-label="关闭菜单" @click="user = false" />
-            <div class="popup">
-              <RouterLink to="/settings" @click="user = false"><Settings2 />系统设置</RouterLink>
-              <a :href="currentUrl" target="_blank" rel="noopener" @click="user = false"><ExternalLink />在新窗口打开</a>
-              <button type="button" class="danger" @click="exit"><LogOut />退出登录</button>
-            </div>
-          </template>
+          <button type="button" class="status-chip" @click="dashboard.telegram.online ? router.push('/settings/account') : (guide = true)">
+            <i :class="{ online: dashboard.telegram.online }" aria-hidden="true" />
+            <Crown v-if="dashboard.telegram.profile?.is_premium" style="width:13px;height:13px;color:var(--amber)" />
+            <span class="clip" style="max-width:128px">
+              {{ dashboard.telegram.online ? (dashboard.telegram.profile?.display_name || 'Telegram 在线') : '未登录' }}
+            </span>
+          </button>
+          <span class="rate" title="当前实时下载速率">
+            <ArrowDownToLine /><span class="rate-val">{{ rate(speed) }}</span>
+          </span>
+          <button type="button" class="icon" :aria-label="dark ? '切换浅色主题' : '切换暗色主题'" :title="dark ? '切换浅色主题' : '切换暗色主题'" @click="theme(true)">
+            <Sun v-if="dark" /><Moon v-else />
+          </button>
+          <a class="icon external" title="在新窗口打开" aria-label="在新窗口打开" :href="currentUrl" target="_blank" rel="noopener">
+            <ExternalLink />
+          </a>
+          <div class="dropdown">
+            <button type="button" class="plain" aria-label="管理员菜单" :aria-expanded="user" @click="user = !user">
+              <CircleUserRound /><span class="wide">管理员</span>
+            </button>
+            <template v-if="user">
+              <button type="button" class="dismiss" aria-label="关闭菜单" @click="user = false" />
+              <div class="popup">
+                <RouterLink to="/settings/download" @click="user = false"><Settings2 />下载与归档</RouterLink>
+                <a :href="currentUrl" target="_blank" rel="noopener" @click="user = false"><ExternalLink />在新窗口打开</a>
+                <button type="button" class="danger" @click="exit"><LogOut />退出登录</button>
+              </div>
+            </template>
+          </div>
         </div>
       </header>
       <main class="content stack" @click="user = false">
@@ -180,7 +183,7 @@ async function resumeDownload() {
           <button type="button" class="primary push" :disabled="resuming" @click="resumeDownload"><Play />继续下载</button>
         </div>
         <div v-if="showDualLagNotice" class="notice row">
-          <span>当前正在传输大视频，新消息检查正在排队等待。如需边下边实时检查，可在「系统设置 → Telegram 账号」开启并发加速通道。</span>
+          <span>当前正在传输大视频，新消息检查正在排队等待。如需边下边实时检查，可在「连接与系统 → Telegram 账号」开启并发加速通道。</span>
           <button class="plain push" type="button" @click="dismissDualTip">不再提示</button>
         </div>
         <div v-if="flood > 0 || warning || !connected" class="notice warn row">

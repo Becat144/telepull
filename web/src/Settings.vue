@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { ask } from './confirm'
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
 import {
-  Bell, Copy, Crown, Filter, FolderSearch, Globe,
-  HardDrive, KeyRound, Link2, LockKeyhole, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2,
+  Copy, Crown, Filter, KeyRound, Link2, LockKeyhole,
+  RefreshCw, ShieldCheck, SlidersHorizontal, Trash2,
 } from 'lucide-vue-next'
 import { api, appUrl, notify, post, refresh, run, signOut, transportSecure } from './api'
 import { defaultRoutingConfig, type QuickTokenStatus, type ReorgSummary, type Settings } from './models'
@@ -18,19 +17,9 @@ import ProxyForm from './Proxy.vue'
 import Notifications from './Notifications.vue'
 import FileIndex from './FileIndex.vue'
 
-const tabs = [
-  { name: '下载与归档', icon: HardDrive },
-  { name: '网络与代理', icon: Globe },
-  { name: 'Telegram 账号', icon: KeyRound },
-  { name: '通知与联动', icon: Bell },
-  { name: '文件索引', icon: FolderSearch },
-  { name: '管理安全', icon: ShieldCheck },
-]
-const route = useRoute()
-const tab = ref(route.query.tab === 'proxy' ? 1 : 0)
-watch(() => route.query.tab, value => {
-  if (value === 'proxy') tab.value = 1
-})
+type Section = 'download' | 'routing' | 'index' | 'account' | 'proxy' | 'notifications' | 'security'
+const props = withDefaults(defineProps<{ section?: Section }>(), { section: 'download' })
+
 const values = ref<Settings>()
 const origins = ref('')
 const current = ref('')
@@ -44,14 +33,18 @@ const freshSecret = ref('')
 const webhookEndpoint = computed(() => location.origin + appUrl('api/quick-download/webhook'))
 
 onMounted(() => run(async () => {
-  values.value = await api<Settings>('settings')
-  if (!values.value.categories) values.value.categories = { enabled: false, fallback_mode: 'uncategorized', uncategorized: '未分类', rules: [] }
-  if (!values.value.routing) values.value.routing = defaultRoutingConfig(true)
-  if (!values.value.routing.saved_context_tag) {
-    values.value.routing.saved_context_tag = { enabled: false, ttl_minutes: 10, reset_tags: ['结束', '重置', 'clear'] }
+  if (props.section === 'download' || props.section === 'routing' || props.section === 'security') {
+    values.value = await api<Settings>('settings')
+    if (!values.value.categories) values.value.categories = { enabled: false, fallback_mode: 'uncategorized', uncategorized: '未分类', rules: [] }
+    if (!values.value.routing) values.value.routing = defaultRoutingConfig(true)
+    if (!values.value.routing.saved_context_tag) {
+      values.value.routing.saved_context_tag = { enabled: false, ttl_minutes: 10, reset_tags: ['结束', '重置', 'clear'] }
+    }
+    origins.value = (values.value.frame_ancestors || []).join('\n')
   }
-  origins.value = (values.value.frame_ancestors || []).join('\n')
-  tokenStatus.value = await api<QuickTokenStatus>('quick-download/token')
+  if (props.section === 'security') {
+    tokenStatus.value = await api<QuickTokenStatus>('quick-download/token')
+  }
 }))
 
 function fillPreset(limit: number, threads: number) {
@@ -65,11 +58,11 @@ async function save() {
   if (!values.value || busy.value) return
   busy.value = true
   await run(async () => {
-    const body = tab.value === 5
+    const body = props.section === 'security'
       ? { frame_ancestors: origins.value.split('\n').map(s => s.trim()).filter(Boolean) }
       : { ...values.value, frame_ancestors: undefined }
     const updated = await api<Settings>('settings', 'PUT', body)
-    if (tab.value !== 5) values.value = updated
+    if (props.section !== 'security') values.value = updated
     await refresh()
   }, '设置已保存')
   busy.value = false
@@ -146,15 +139,7 @@ async function logout(all: boolean) {
   <div class="stack page-view">
     <div v-if="!transportSecure" class="notice warn">当前使用 HTTP，管理员密码、代理地址和验证码会明文传输，建议通过 HTTPS 访问。</div>
 
-    <div class="row" style="overflow-x:auto">
-      <nav class="tabs" aria-label="系统设置分组">
-        <button v-for="(item, i) in tabs" :key="item.name" type="button" :class="{ chosen: tab === i }" :aria-pressed="tab === i" @click="tab = i">
-          <component :is="item.icon" /><span>{{ item.name }}</span>
-        </button>
-      </nav>
-    </div>
-
-    <form v-if="tab === 0 && values" class="settings-grid" @submit.prevent="save">
+    <form v-if="section === 'download' && values" class="settings-grid" @submit.prevent="save">
       <section class="panel stack">
         <div class="row split" style="flex-wrap:wrap;gap:8px">
           <h2 class="heading-with-icon"><SlidersHorizontal />下载并发与自愈策略</h2>
@@ -182,33 +167,38 @@ async function logout(all: boolean) {
       <section class="panel stack">
         <h2 class="heading-with-icon"><Filter />全局基础过滤规则</h2>
         <Rules v-model="values.rule" />
-        <div class="row end" style="margin-top:auto">
+        <div class="row end" style="margin-top:auto;padding-top:12px">
           <button class="primary" :disabled="busy">保存下载与归档设置</button>
         </div>
       </section>
-
-      <RoutingRules v-model="values.routing" global :busy="busy" @reorg="previewGlobalReorg" />
     </form>
 
-    <ProxyForm v-if="tab === 1" />
+    <form v-if="section === 'routing' && values" class="stack" @submit.prevent="save">
+      <RoutingRules v-model="values.routing" global :busy="busy" @reorg="previewGlobalReorg" />
+      <div class="row end">
+        <button class="primary" :disabled="busy">保存智能路由规则</button>
+      </div>
+    </form>
 
-    <section v-if="tab === 2" class="panel stack">
+    <FileIndex v-if="section === 'index'" />
+
+    <section v-if="section === 'account'" class="panel stack">
       <h2 class="heading-with-icon"><KeyRound />Telegram 账号与加速通道</h2>
       <Account />
     </section>
 
-    <Notifications v-if="tab === 3" />
+    <ProxyForm v-if="section === 'proxy'" />
 
-    <FileIndex v-if="tab === 4" />
+    <Notifications v-if="section === 'notifications'" />
 
-    <div v-if="tab === 5" class="settings-grid">
+    <div v-if="section === 'security'" class="settings-grid">
       <form class="panel stack" @submit.prevent="logout(false)">
         <h2 class="heading-with-icon"><LockKeyhole />修改管理员密码</h2>
         <label>当前密码<input v-model="current" autocomplete="current-password" type="password" required></label>
         <label>新密码<input v-model="password" autocomplete="new-password" type="password" required></label>
         <label>确认新密码<input v-model="confirmPassword" autocomplete="new-password" type="password" required></label>
         <small>修改后所有设备需要重新登录。</small>
-        <div class="row split">
+        <div class="row split" style="margin-top:auto;padding-top:8px">
           <button class="btn-danger danger" type="button" :disabled="busy" @click="logout(true)">退出全部设备</button>
           <button class="primary" :disabled="busy">修改密码</button>
         </div>
@@ -216,9 +206,9 @@ async function logout(all: boolean) {
 
       <form class="panel stack" @submit.prevent="save">
         <h2 class="heading-with-icon"><ShieldCheck />飞牛内嵌访问</h2>
-        <label>可信来源<textarea v-model="origins" rows="4" placeholder="https://nas.example.com"></textarea></label>
+        <label>可信来源<textarea v-model="origins" rows="5" placeholder="https://nas.example.com"></textarea></label>
         <small>每行填写一个完整来源，包含协议和非默认端口。留空仅允许同源内嵌。</small>
-        <div class="row end">
+        <div class="row end" style="margin-top:auto;padding-top:8px">
           <button class="primary" :disabled="busy || !values">保存可信来源</button>
         </div>
       </form>
