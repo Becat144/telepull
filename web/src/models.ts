@@ -212,7 +212,7 @@ export interface RoutingConfig {
   rules: RoutingRule[]
 }
 export interface DiscoveredTag {
-  tag: string; video_count: number; message_count: number; sample_titles?: string[]
+  tag: string; video_count: number; message_count: number; total_bytes?: number; sample_titles?: string[]
 }
 export interface PreviewBucket {
   category: string; target_dir: string; count: number; bytes: number; sample_paths?: string[]

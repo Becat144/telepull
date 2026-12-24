@@ -175,6 +175,9 @@ func TestConfigurationAndSecurityHeaders(t *testing.T) {
 	if b := f.request("POST", "archive/reorg", `{"dry_run":true}`, 200); !strings.Contains(b, `"renamed":0`) {
 		t.Fatal("整理接口返回异常", b)
 	}
+	if b := f.request("POST", "archive/discover-tags", `{"source_id":0}`, 200); !strings.Contains(b, `"scanned":0`) || !strings.Contains(b, `"tags":[]`) {
+		t.Fatal("已下载标签提取接口返回异常", b)
+	}
 	f.request("PUT", "telegram/proxy", `{"proxy_url":"socks5://demo:hidden@127.0.0.1:1080"}`, 200)
 	f.request("PUT", "telegram/proxy", `{"proxy_url":"file:///tmp"}`, 400)
 	if b := f.request("GET", "telegram/status", "", 200); strings.Contains(b, "hidden") || strings.Contains(b, "demo") || !strings.Contains(b, "127.0.0.1:1080") || !strings.Contains(b, `"proxy_has_auth":true`) {

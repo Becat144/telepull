@@ -21,12 +21,32 @@ const props = defineProps<{
 const emit = defineEmits<{ reorg: [] }>()
 
 const discovering = ref(false)
+const discoveringArchive = ref(false)
 const discovered = ref<DiscoveredTag[]>()
+const discoverOrigin = ref<'channel' | 'archive'>('channel')
 const scannedCount = ref(0)
+const taggedCount = ref(0)
+const untaggedCount = ref(0)
 const previewing = ref(false)
 const preview = ref<RoutingPreview>()
 
 const showRulesEditor = computed(() => props.global || config.value.routing_mode !== 'inherit_global')
+
+function hasRuleForTag(tag: string) {
+  const low = tag.toLowerCase()
+  return (config.value.rules || []).some(r =>
+    r.name.toLowerCase() === low || r.match.tags.some(t => t.toLowerCase() === low),
+  )
+}
+
+function isExcludedTag(tag: string) {
+  const low = tag.toLowerCase()
+  return (config.value.exclude_tags || []).some(t => t.toLowerCase() === low)
+}
+
+const uncoveredTags = computed(() =>
+  (discovered.value || []).filter(item => !hasRuleForTag(item.tag) && !isExcludedTag(item.tag)),
+)
 
 function parseList(raw: string, stripHash = false) {
   return raw
@@ -95,6 +115,26 @@ function removeRule(i: number) {
   preview.value = undefined
 }
 
+function addAllUncoveredRules() {
+  const targets = uncoveredTags.value
+  if (!targets.length) return
+  if (!props.global && config.value.routing_mode === 'inherit_global') {
+    config.value = { ...config.value, routing_mode: 'append_global' }
+  }
+  const baseTs = Date.now()
+  const existing = config.value.rules || []
+  const added: RoutingRule[] = targets.map((item, idx) => ({
+    id: `rule_${baseTs}_${existing.length + idx + 1}`,
+    name: item.tag,
+    action: 'download',
+    match: { tags: [item.tag], tag_match: 'any', exclude_tags: [], keywords: [] },
+    target: { category_subdir: item.tag, priority: 0 },
+  }))
+  config.value = { ...config.value, rules: [...existing, ...added] }
+  preview.value = undefined
+  notify(`已批量生成 ${added.length} 条分类规则，请确认后保存或直接「预览并整理已下载文件」`)
+}
+
 async function discover() {
   if (discovering.value || (!props.sourceId && !props.peerKey)) return
   discovering.value = true
@@ -104,11 +144,30 @@ async function discover() {
       peer_key: props.peerKey || '',
       sample_size: 300,
     })
+    discoverOrigin.value = 'channel'
     discovered.value = res.tags || []
     scannedCount.value = res.scanned || 0
     if (!discovered.value.length) notify('最近消息中暂未发现 #标签')
   })
   discovering.value = false
+}
+
+async function discoverArchive() {
+  if (discoveringArchive.value) return
+  discoveringArchive.value = true
+  await run(async () => {
+    const res = await post<{ scanned: number; tagged: number; untagged: number; tags: DiscoveredTag[] }>('archive/discover-tags', {
+      source_id: props.sourceId || 0,
+    })
+    discoverOrigin.value = 'archive'
+    discovered.value = res.tags || []
+    scannedCount.value = res.scanned || 0
+    taggedCount.value = res.tagged || 0
+    untaggedCount.value = res.untagged || 0
+    if (!res.scanned) notify('暂无已下载完成的视频')
+    else if (!discovered.value.length) notify(`已分析 ${res.scanned} 个已下载视频，暂未发现 #标签`)
+  })
+  discoveringArchive.value = false
 }
 
 async function runPreview() {
@@ -132,13 +191,16 @@ async function runPreview() {
 </script>
 <template>
   <section :class="global ? 'panel stack span2' : 'inset stack'">
-    <div class="row split">
+    <div class="row split" style="flex-wrap:wrap;gap:8px">
       <h2 class="heading-with-icon"><FolderTree />{{ global ? '全局 #标签 智能路由与分类' : '#标签 自动下载与分类路由' }}</h2>
-      <div v-if="!global && (sourceId || peerKey)" class="row" style="gap:6px">
-        <button type="button" :disabled="discovering || busy" @click="discover">
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <button v-if="global || sourceId" type="button" :disabled="discoveringArchive || busy" @click="discoverArchive">
+          <FolderSync />{{ discoveringArchive ? '分析中…' : '从已下载视频提取规则' }}
+        </button>
+        <button v-if="!global && (sourceId || peerKey)" type="button" :disabled="discovering || busy" @click="discover">
           <Sparkles />{{ discovering ? '扫描中…' : '嗅探频道 #标签' }}
         </button>
-        <button type="button" :disabled="previewing || busy" @click="runPreview">
+        <button v-if="!global && (sourceId || peerKey)" type="button" :disabled="previewing || busy" @click="runPreview">
           <Eye />{{ previewing ? '预览中…' : '试跑预览' }}
         </button>
       </div>
@@ -192,18 +254,33 @@ async function runPreview() {
     </div>
 
     <div v-if="discovered" class="rule-card stack tight">
-      <div class="row split">
-        <strong>最近 {{ scannedCount }} 条消息高频 #标签（点击一键建规则）</strong>
-        <button type="button" class="plain" @click="discovered = undefined">收起</button>
+      <div class="row split" style="flex-wrap:wrap;gap:8px">
+        <strong v-if="discoverOrigin === 'archive'">
+          已分析 {{ scannedCount }} 个已下载视频（含标签 {{ taggedCount }} 个，无标签 {{ untaggedCount }} 个）
+        </strong>
+        <strong v-else>最近 {{ scannedCount }} 条消息高频 #标签（点击一键建规则）</strong>
+        <div class="row" style="gap:8px">
+          <button v-if="uncoveredTags.length" type="button" class="primary" @click="addAllUncoveredRules">
+            <Plus />一键生成全部未建规则 ({{ uncoveredTags.length }})
+          </button>
+          <button type="button" class="plain" @click="discovered = undefined">收起</button>
+        </div>
       </div>
       <div v-if="discovered.length" class="tag-cloud">
         <div v-for="item in discovered" :key="item.tag" class="tag-chip" :title="item.sample_titles?.join(' / ') || ''">
-          <span>#{{ item.tag }} <small style="display:inline">({{ item.video_count || item.message_count }})</small></span>
-          <button type="button" class="tag-act ok" title="添加为下载分类规则" @click="addRule(item.tag)">+下载</button>
-          <button type="button" class="tag-act err" title="加入排除黑名单" @click="addExcludeTag(item.tag)">排除</button>
+          <span>
+            #{{ item.tag }}
+            <small style="display:inline">
+              ({{ item.video_count || item.message_count }}<template v-if="item.total_bytes"> · {{ bytes(item.total_bytes) }}</template>)
+            </small>
+          </span>
+          <span v-if="hasRuleForTag(item.tag)" class="pill completed" style="font-size:11px;padding:1px 6px">已建规则</span>
+          <button v-else type="button" class="tag-act ok" title="添加为下载分类规则" @click="addRule(item.tag)">+建规则</button>
+          <span v-if="isExcludedTag(item.tag)" class="pill failed" style="font-size:11px;padding:1px 6px">已排除</span>
+          <button v-else type="button" class="tag-act err" title="加入排除黑名单" @click="addExcludeTag(item.tag)">排除</button>
         </div>
       </div>
-      <small v-else>最近消息中未检测到带 # 的标签。</small>
+      <small v-else>{{ discoverOrigin === 'archive' ? '已下载视频中暂未检测到带 # 的标签。' : '最近消息中未检测到带 # 的标签。' }}</small>
     </div>
 
     <template v-if="showRulesEditor">
