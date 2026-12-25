@@ -64,6 +64,8 @@
 
   /* Semantic Colors (WCAG AA compliant text + soft tint backgrounds) */
   --switch-on: #34c759;
+  --switch-off: rgba(120, 120, 128, 0.24);
+  --switch-off-hover: rgba(120, 120, 128, 0.34);
   --green: #166c2b;
   --mint: rgba(52, 199, 89, 0.14);
   --amber: #914400;
@@ -127,6 +129,8 @@
   --tele-pale: rgba(50, 173, 230, 0.18);
 
   --switch-on: #30d158;
+  --switch-off: rgba(120, 120, 128, 0.38);
+  --switch-off-hover: rgba(120, 120, 128, 0.48);
   --green: #32d74b;
   --mint: rgba(48, 209, 88, 0.17);
   --amber: #ff9f0a;
@@ -648,14 +652,10 @@ label.check:not(.check-select) > input[type=checkbox] {
   height: 22px;
   border-radius: 999px;
   border: 0;
-  background: rgba(120, 120, 128, 0.24);
-  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  background: var(--switch-off);
+  box-shadow: inset 0 0 0 1px var(--edge);
   display: inline-block;
-  transition: background-color 0.22s var(--spring-snappy);
-}
-
-:root[data-theme=dark] label.check:not(.check-select) > input[type=checkbox] {
-  background: rgba(120, 120, 128, 0.38);
+  transition: background-color 0.22s var(--spring-snappy), box-shadow 0.22s var(--spring-snappy);
 }
 
 label.check:not(.check-select) > input[type=checkbox]::after {
@@ -682,10 +682,12 @@ label.check:not(.check-select):active > input[type=checkbox]:not(:disabled)::aft
 
 label.check:not(.check-select) > input[type=checkbox]:checked {
   background: var(--switch-on);
+  box-shadow: none;
 }
 
 label.check:not(.check-select):has(.danger) > input[type=checkbox]:checked {
   background: var(--red-fill);
+  box-shadow: none;
 }
 
 label.check:not(.check-select) > input[type=checkbox]:checked::after {
@@ -704,23 +706,20 @@ label.check:not(.check-select):active > input[type=checkbox]:checked:not(:disabl
   height: 24px;
   border: 0;
   border-radius: 999px;
-  background: rgba(120, 120, 128, 0.24);
-  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  background: var(--switch-off);
+  box-shadow: inset 0 0 0 1px var(--edge);
   flex: none;
   padding: 0;
-  transition: background-color 0.22s var(--spring-snappy);
-}
-
-:root[data-theme=dark] .switch {
-  background: rgba(120, 120, 128, 0.38);
+  transition: background-color 0.22s var(--spring-snappy), box-shadow 0.22s var(--spring-snappy);
 }
 
 .switch:not(:disabled):hover {
-  background: rgba(120, 120, 128, 0.32);
+  background: var(--switch-off-hover);
 }
 
 .switch[aria-checked=true] {
   background: var(--switch-on);
+  box-shadow: none;
 }
 
 .switch[aria-checked=true]:not(:disabled):hover {

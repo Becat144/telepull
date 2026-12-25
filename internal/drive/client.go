@@ -33,6 +33,8 @@ const scope = "https://www.googleapis.com/auth/drive.file"
 const (
 	ProviderGoogle   = "google"
 	ProviderOneDrive = "onedrive"
+	// LocalDestination 表示任务显式覆盖为下载到本地 NAS（忽略订阅的网盘直传分配）。
+	LocalDestination = "local"
 )
 
 // Account 保存单个网盘账号的授权凭据、云端目录与绑定的订阅来源。

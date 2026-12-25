@@ -22,6 +22,9 @@ func (d *Downloader) destination(cfg drive.Config, a store.Task) (string, error)
 		if row.Value == "" {
 			return "", errors.New("网盘任务绑定损坏")
 		}
+		if row.Value == drive.LocalDestination {
+			return "", nil
+		}
 		return row.Value, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {

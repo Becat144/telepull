@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/drive"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/media"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/ruleengine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
@@ -315,7 +316,12 @@ func (d *Downloader) complete(ctx context.Context, a store.Task) error {
 			return interrupted{e}
 		}
 	}
-	if e = d.DB.Write(ctx, func(tx *store.Tx) error { return tx.Complete(a.Fence()) }); e != nil {
+	if e = d.DB.Write(ctx, func(tx *store.Tx) error {
+		if err := tx.Complete(a.Fence()); err != nil {
+			return err
+		}
+		return tx.DeleteSetting(drive.BindingKey(a.ID))
+	}); e != nil {
 		return e
 	}
 	if a.RedownloadStrategy == "overwrite" && a.ReplacesTaskID != nil {

@@ -71,6 +71,44 @@ const openMenuId = ref<number | null>(null)
 const reorgPreview = ref<ReorgSummary>()
 const batchFeedback = ref<{ label: string; affected: number; failed: { id: number; message: string }[] }>()
 
+type DriveAccount = { id: string; provider: string; email?: string; folder?: string }
+const driveAccounts = ref<DriveAccount[]>([])
+
+async function loadDriveAccounts() {
+  try {
+    const res = await api<{ accounts?: DriveAccount[] }>('drive')
+    driveAccounts.value = res.accounts || []
+  } catch { /* 未配置网盘或离线时忽略 */ }
+}
+
+function driveLabel(acc: DriveAccount) {
+  const base = acc.provider === 'onedrive' ? 'OneDrive' : 'Google Drive'
+  return driveAccounts.value.length > 1 && acc.email ? `${base} (${acc.email})` : base
+}
+
+function canSwitchDestination(t: (typeof tasks.value)[number]) {
+  if (t.status === 'pending') return true
+  return (t.status === 'paused' || t.status === 'failed') && !t.downloaded_bytes
+}
+
+function isAccountSelected(t: (typeof tasks.value)[number], acc: DriveAccount) {
+  if (!t.storage.direct) return false
+  if (t.destination?.provider !== acc.provider) return false
+  if (t.destination?.account && acc.email) return t.destination.account === acc.email
+  return driveAccounts.value.filter(a => a.provider === acc.provider).length <= 1
+}
+
+async function switchTaskDestination(t: Task, destination: string, label: string) {
+  openMenuId.value = null
+  if (busy.value) return
+  busy.value = true
+  await run(async () => {
+    await post(`tasks/${t.id}/destination`, { destination })
+    await load()
+  }, `已切换为${label}`)
+  busy.value = false
+}
+
 type BatchResponse = {
   affected: number
   succeeded_ids?: number[]
@@ -190,7 +228,7 @@ function toggleAll() {
 }
 watch(rows, list => { selected.value = selected.value.filter(id => list.some(row => row.id === id)) })
 watch([scope, source, filter, debouncedKeyword], () => { selected.value = []; openMenuId.value = null; void load(1) })
-onMounted(() => load())
+onMounted(() => { void load(); void loadDriveAccounts() })
 onPush(({ type }) => { if (type === 'task_status' && !loading.value) void load() })
 repeat(() => {
   nowSec.value = Date.now() / 1000
@@ -496,6 +534,24 @@ const canBatchRetry = computed(() => selectedTasks.value.filter(t => t.status ==
 const canBatchCancel = computed(() => selectedTasks.value.filter(t => ['pending', 'downloading', 'paused'].includes(t.status)))
 const canBatchDelete = computed(() => selectedTasks.value.filter(t => ['completed', 'cancelled', 'failed'].includes(t.status)))
 const canBatchRedownload = computed(() => selectedTasks.value.filter(t => ['completed', 'cancelled', 'failed', 'paused'].includes(t.status)))
+const canBatchSwitchDest = computed(() => selectedTasks.value.filter(t => canSwitchDestination(t)))
+const canBatchToNas = computed(() => canBatchSwitchDest.value.filter(t => t.storage.direct))
+const canBatchToCloud = computed(() => canBatchSwitchDest.value.filter(t => !t.storage.direct))
+
+async function batchSwitchDestination(destination: string, label: string) {
+  if (busy.value || !canBatchSwitchDest.value.length) return
+  busy.value = true
+  await run(async () => {
+    const res = await post<BatchResponse>('tasks/batch', {
+      ids: canBatchSwitchDest.value.map(t => t.id),
+      action: 'destination',
+      destination,
+    })
+    applyBatchReceipt(`切换为${label}`, res)
+    await load()
+  })
+  busy.value = false
+}
 
 async function batchPause() {
   if (busy.value || !canBatchPause.value.length) return
@@ -661,6 +717,21 @@ defineExpose({
           <button v-if="canBatchPause.length" type="button" :disabled="busy" @click="batchPause"><Pause />暂停 ({{ canBatchPause.length }})</button>
           <button v-if="canBatchResume.length" type="button" :disabled="busy" @click="batchResume"><Play />继续 ({{ canBatchResume.length }})</button>
           <button v-if="canBatchRetry.length" type="button" :disabled="busy" @click="batchRetry"><RotateCcw />重试 ({{ canBatchRetry.length }})</button>
+          <button v-if="canBatchToNas.length" type="button" :disabled="busy" @click="batchSwitchDestination('local', '下载到 NAS')"><HardDrive />改下 NAS ({{ canBatchSwitchDest.length }})</button>
+          <template v-if="canBatchToCloud.length && driveAccounts.length === 1">
+            <button type="button" :disabled="busy" @click="batchSwitchDestination(driveAccounts[0].id, '直传 ' + driveLabel(driveAccounts[0]))"><Cloud />改传 {{ driveLabel(driveAccounts[0]) }} ({{ canBatchSwitchDest.length }})</button>
+          </template>
+          <select
+            v-else-if="canBatchSwitchDest.length && driveAccounts.length > 1"
+            class="batch-dest-select"
+            aria-label="批量切换下载目标"
+            :disabled="busy"
+            @change="e => { const el = e.target as HTMLSelectElement; const v = el.value; el.value = ''; if (v === 'local') batchSwitchDestination('local', '下载到 NAS'); else { const acc = driveAccounts.find(a => a.id === v); if (acc) batchSwitchDestination(acc.id, '直传 ' + driveLabel(acc)) } }"
+          >
+            <option value="">切换目标 ({{ canBatchSwitchDest.length }})…</option>
+            <option value="local">下载到 NAS</option>
+            <option v-for="acc in driveAccounts" :key="acc.id" :value="acc.id">直传 {{ driveLabel(acc) }}</option>
+          </select>
           <button v-if="canBatchRedownload.length" type="button" :disabled="busy" @click="openRedownloadDialog(canBatchRedownload)"><RotateCcw />重新下载 ({{ canBatchRedownload.length }})</button>
           <button v-if="canBatchCancel.length" type="button" :disabled="busy" @click="cancelTasks(canBatchCancel)"><X />取消 ({{ canBatchCancel.length }})</button>
           <button v-if="canBatchDelete.length" type="button" class="btn-danger" :disabled="busy" @click="openDeleteDialog(canBatchDelete)"><Trash2 />删除 ({{ canBatchDelete.length }})</button>
@@ -755,6 +826,8 @@ defineExpose({
                 </button>
                 <div v-if="openMenuId === t.id" class="popup task-menu">
                   <template v-if="t.status === 'pending'">
+                    <button v-if="t.storage.direct" type="button" @click="switchTaskDestination(t, 'local', '下载到 NAS')"><HardDrive />改为下载到 NAS</button>
+                    <button v-for="acc in driveAccounts.filter(a => !isAccountSelected(t, a))" :key="acc.id" type="button" @click="switchTaskDestination(t, acc.id, '直传 ' + driveLabel(acc))"><Cloud />改为直传 {{ driveLabel(acc) }}</button>
                     <button type="button" @click="pauseSingle(t, true)"><Pause />暂缓下载（暂停）</button>
                     <button type="button" class="danger" @click="cancelTasks([t])"><X />取消任务</button>
                   </template>
@@ -764,10 +837,18 @@ defineExpose({
                     <button type="button" class="danger" @click="cancelTasks([t])"><X />取消任务</button>
                   </template>
                   <template v-else-if="t.status === 'paused'">
+                    <template v-if="canSwitchDestination(t)">
+                      <button v-if="t.storage.direct" type="button" @click="switchTaskDestination(t, 'local', '下载到 NAS')"><HardDrive />改为下载到 NAS</button>
+                      <button v-for="acc in driveAccounts.filter(a => !isAccountSelected(t, a))" :key="acc.id" type="button" @click="switchTaskDestination(t, acc.id, '直传 ' + driveLabel(acc))"><Cloud />改为直传 {{ driveLabel(acc) }}</button>
+                    </template>
                     <button type="button" @click="openRedownloadDialog([t])"><RotateCcw />丢弃进度从头重下</button>
                     <button type="button" class="danger" @click="cancelTasks([t])"><X />取消任务</button>
                   </template>
                   <template v-else-if="t.status === 'failed'">
+                    <template v-if="canSwitchDestination(t)">
+                      <button v-if="t.storage.direct" type="button" @click="switchTaskDestination(t, 'local', '下载到 NAS')"><HardDrive />改为下载到 NAS</button>
+                      <button v-for="acc in driveAccounts.filter(a => !isAccountSelected(t, a))" :key="acc.id" type="button" @click="switchTaskDestination(t, acc.id, '直传 ' + driveLabel(acc))"><Cloud />改为直传 {{ driveLabel(acc) }}</button>
+                    </template>
                     <button type="button" @click="openRedownloadDialog([t])"><RotateCcw />全新从头重下</button>
                     <button type="button" class="danger" @click="openDeleteDialog([t])"><Trash2 />删除记录</button>
                   </template>
@@ -798,6 +879,29 @@ defineExpose({
               <span>{{ t.storage.label }}{{ t.storage.direct ? ' · 直传' : '' }}</span>
               <span v-if="t.destination?.account">{{ t.destination.account }}</span>
               <span v-if="t.storage.volume?.total" :class="{ danger: t.storage.volume.warning }">可用 {{ bytes(t.storage.volume.free) }} / {{ bytes(t.storage.volume.total) }}</span>
+            </div>
+            <div v-if="canSwitchDestination(t) && (driveAccounts.length || t.storage.direct)" class="row gap-6 dest-switch">
+              <strong>切换目标</strong>
+              <button
+                type="button"
+                class="dest-pill"
+                :class="{ active: !t.storage.direct }"
+                :disabled="busy || !t.storage.direct"
+                @click="switchTaskDestination(t, 'local', '下载到 NAS')"
+              >
+                <HardDrive />NAS 本地
+              </button>
+              <button
+                v-for="acc in driveAccounts"
+                :key="acc.id"
+                type="button"
+                class="dest-pill cloud"
+                :class="{ active: isAccountSelected(t, acc) }"
+                :disabled="busy || isAccountSelected(t, acc)"
+                @click="switchTaskDestination(t, acc.id, '直传 ' + driveLabel(acc))"
+              >
+                <Cloud />{{ driveLabel(acc) }}
+              </button>
             </div>
             <span v-if="t.destination?.issue" class="warning">{{ t.destination.issue }}</span>
             <div v-if="t.storage.path" class="row">
@@ -974,4 +1078,28 @@ defineExpose({
 .queue-search { max-width: 260px }
 .batch-feedback { margin-top: 10px }
 .task-menu { min-width: 176px }
+.dest-switch { align-items: center }
+.dest-pill {
+  min-height: 26px;
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: 999px;
+}
+.dest-pill.active {
+  opacity: 1;
+  background: var(--pale);
+  border-color: var(--solid);
+  color: var(--blue);
+  cursor: default;
+}
+.dest-pill.cloud.active {
+  background: var(--mint);
+  border-color: var(--switch-on);
+  color: var(--green);
+}
+.batch-dest-select {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+}
 </style>

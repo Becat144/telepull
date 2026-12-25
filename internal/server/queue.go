@@ -112,6 +112,12 @@ func destinationForTask(t store.Task, cfg drive.Config, configErr error) taskDes
 		if id == "" {
 			return taskDestination{Issue: "网盘任务绑定无效"}
 		}
+		if id == drive.LocalDestination {
+			if t.IntendedFinalPath != "" {
+				return taskDestination{Path: t.IntendedFinalPath}
+			}
+			id = ""
+		}
 	} else if t.IntendedFinalPath != "" {
 		return taskDestination{Path: t.IntendedFinalPath}
 	} else if t.Status != "downloading" && t.Status != "moving" {
@@ -247,8 +253,9 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 
 type taskOptions struct {
 	Immediate bool   `json:"immediate"`
-	Priority  *int64 `json:"priority"`
-	Strategy  string `json:"strategy"`
+	Priority    *int64 `json:"priority"`
+	Strategy    string `json:"strategy"`
+	Destination string `json:"destination"`
 }
 
 func (s *Server) controlTask(w http.ResponseWriter, r *http.Request) {
@@ -311,6 +318,8 @@ func (s *Server) changeTask(ctx context.Context, id int64, action string, opts t
 			return errors.New("优先级应为非负的 32 位整数")
 		}
 		return s.db.Write(ctx, func(tx *store.Tx) error { return tx.SetPriority(id, opts.Priority) })
+	case "destination":
+		return s.setTaskDestination(ctx, id, strings.TrimSpace(opts.Destination))
 	case "regenerate-media":
 		a, err := s.db.Task(id)
 		if err != nil {
@@ -332,6 +341,51 @@ func (s *Server) changeTask(ctx context.Context, id int64, action string, opts t
 	default:
 		return errors.New("不支持的任务操作")
 	}
+}
+
+func (s *Server) setTaskDestination(ctx context.Context, id int64, dest string) error {
+	if dest == "" {
+		return errors.New("请指定下载目标（local、auto 或网盘账号编号）")
+	}
+	if dest != drive.LocalDestination && dest != "auto" {
+		cfg, err := s.driveService().Load()
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, acc := range cfg.Accounts {
+			if acc.ID == dest {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return errors.New("所选网盘账号不存在或已移除")
+		}
+	}
+	if err := s.db.Write(ctx, func(tx *store.Tx) error {
+		a, err := tx.Task(id)
+		if err != nil {
+			return err
+		}
+		switch a.Status {
+		case "pending":
+		case "paused", "failed":
+			if a.DownloadedBytes > 0 || a.IntendedFinalPath != "" || a.DownloadVerifiedAt != nil {
+				return errors.New("已产生下载进度的任务无法直接切换目标，请重新下载或等待完成")
+			}
+		default:
+			return errors.New("仅等待中或未开始传输的任务可切换下载目标")
+		}
+		if dest == "auto" {
+			return tx.DeleteSetting(drive.BindingKey(id))
+		}
+		return tx.SaveSetting(store.Setting{Key: drive.BindingKey(id), Value: dest})
+	}); err != nil {
+		return err
+	}
+	s.hub.broadcast("task_status", M{"task_id": id})
+	return nil
 }
 
 func (s *Server) pauseDownloader(w http.ResponseWriter, r *http.Request) {
@@ -406,6 +460,7 @@ func (s *Server) batchTasks(w http.ResponseWriter, r *http.Request) {
 		Action      string  `json:"action"`
 		Immediate   bool    `json:"immediate"`
 		Strategy    string  `json:"strategy"`
+		Destination string  `json:"destination"`
 		DeleteFiles bool    `json:"delete_files"`
 		ClearDedup  bool    `json:"clear_dedup"`
 		SourceID    int64   `json:"source_id"`
@@ -419,7 +474,7 @@ func (s *Server) batchTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch input.Action {
-	case "pause", "resume", "cancel", "retry", "redownload", "delete_records":
+	case "pause", "resume", "cancel", "retry", "redownload", "delete_records", "destination":
 		if len(input.IDs) == 0 {
 			fail(w, 400, errors.New("请选择要操作的任务"))
 			return
@@ -511,7 +566,7 @@ func (s *Server) batchTasks(w http.ResponseWriter, r *http.Request) {
 			if err = r.Context().Err(); err != nil {
 				break
 			}
-			if e := s.changeTask(r.Context(), id, input.Action, taskOptions{Immediate: input.Immediate, Strategy: input.Strategy}); e != nil {
+			if e := s.changeTask(r.Context(), id, input.Action, taskOptions{Immediate: input.Immediate, Strategy: input.Strategy, Destination: input.Destination}); e != nil {
 				recordFail(id, e.Error())
 			} else {
 				affected++
