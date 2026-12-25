@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/drive"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
@@ -50,6 +51,10 @@ func (d *Downloader) monitor(ctx context.Context, r engine.DownloadBatchRequest,
 	defer close(done)
 	paths := map[string]bool{r.Dir: true}
 	for _, v := range r.Items {
+		if r.Stream != nil {
+			clear(paths)
+			break
+		}
 		a, e := d.DB.Source(v.Task.SourceID)
 		if e != nil {
 			cancel()
@@ -95,7 +100,11 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 	if d.paused.Load() || (d.ProxyReady != nil && !d.ProxyReady()) {
 		return nil
 	}
-	r, e := d.claim(ctx)
+	cfg, e := d.driveConfig()
+	if e != nil {
+		return e
+	}
+	r, dest, e := d.claimFor(ctx, cfg)
 	if e != nil || len(r.Items) == 0 {
 		return e
 	}
@@ -120,9 +129,8 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 	}
 	done := make(chan struct{})
 	var reason atomic.Int32
-	go d.monitor(c, r, cancel, &reason, &lastProgress, done)
 	start := time.Now()
-	res, runErr := d.Sessions.DownloadBatch(c, r, func(p engine.TaskProgress) {
+	progress := func(p engine.TaskProgress) {
 		f, ok := fences[p.TaskID]
 		if !ok || p.Bytes < 0 {
 			return
@@ -137,7 +145,35 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 		if err != nil && !errors.Is(err, store.ErrStale) && c.Err() == nil && d.OnError != nil {
 			d.OnError(err)
 		}
-	})
+	}
+	var res engine.DownloadBatchResult
+	var runErr error
+	var upload *drive.Upload
+	first := r.Items[0].Task
+	cloud := dest != ""
+	if cloud {
+		upload, runErr = d.beginDrive(c, dest, first)
+		if runErr == nil {
+			defer upload.Close()
+			r.Limit, r.Threads = 1, 1
+			r.Cache, r.DiskReserve = cfg.Cache, d.Reserve
+			r.Stream = func(ctx context.Context, b []byte) error {
+				lastProgress.Store(time.Now().UnixNano())
+				err := upload.Write(ctx, b)
+				lastProgress.Store(time.Now().UnixNano())
+				return err
+			}
+		}
+	}
+	lastProgress.Store(time.Now().UnixNano())
+	go d.monitor(c, r, cancel, &reason, &lastProgress, done)
+	if runErr == nil {
+		if cloud && upload.SHA != "" {
+			res.CompletedTaskIDs = []int64{first.ID}
+		} else {
+			res, runErr = d.Sessions.DownloadBatch(c, r, progress)
+		}
+	}
 	elapsed := time.Since(start).Seconds()
 	d.mu.Lock()
 	aborted := c.Err() != nil
@@ -162,7 +198,11 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 		}
 		itemErr := res.TaskErrors[a.ID]
 		if itemErr == nil && slices.Contains(res.CompletedTaskIDs, a.ID) {
-			e = d.verify(ctx, a, v.Path)
+			if cloud {
+				e = d.commitDrive(ctx, a, upload)
+			} else {
+				e = d.verify(ctx, a, v.Path)
+			}
 			if e == nil {
 				bytes += a.FileSize
 				continue
@@ -235,6 +275,10 @@ func (d *Downloader) unfinished(ctx context.Context, a store.Task, cause error, 
 		switch {
 		case current.PauseReason == "user":
 			return tx.Pause(f, "user")
+		case errors.Is(cause,errDriveMissing):
+			failedFinal = true
+			failReason = errDriveMissing.Error()
+			return tx.Fail(f,"cloud_account_missing",failReason)
 		case errors.Is(cause, errUnavailable):
 			return tx.Pause(f, "storage_unavailable")
 		case errors.Is(cause, proxy.ErrProxyUnavailable):
@@ -294,8 +338,27 @@ func (d *Downloader) ResumeAvailable(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
+	cfg, e := d.driveConfig()
+	if e != nil {
+		return e
+	}
 	for _, a := range paused {
 		if a.PauseReason != "disk_low" && a.PauseReason != "storage_unavailable" {
+			continue
+		}
+		dest,err:=d.destination(cfg,a)
+		if err!=nil{return err}
+		if a.DownloadVerifiedAt == nil && dest!="" {
+			if cfg.Cache.Mode == "disk" && a.PauseReason == "disk_low" {
+				v, err := d.volume(d.tmp)
+				if err != nil || v.Free < d.Reserve || v.Free-d.Reserve < uint64(min(cfg.Cache.Bytes(), a.FileSize)) {
+					continue
+				}
+			}
+			e = d.DB.Write(ctx, func(tx *store.Tx) error { return tx.ResumeTask(a.Fence(), a.PauseReason) })
+			if e != nil && !errors.Is(e, store.ErrStale) {
+				return e
+			}
 			continue
 		}
 		s, e := d.DB.Source(a.SourceID)
@@ -415,6 +478,15 @@ func (d *Downloader) RetryTask(ctx context.Context, id int64) error {
 	if a.Status != "failed" {
 		return store.ErrStale
 	}
+	if a.DownloadVerifiedAt==nil{
+		cloud,err:=d.cloudTask(a)
+		if err!=nil{return err}
+		if cloud{
+			_,err=d.DB.EnqueueOrRetryTx(ctx,store.EnqueueRequest{RetryID:id,VerifiedFence:a.Fence()})
+			if err!=nil{return err}
+			return d.cleanup(a)
+		}
+	}
 	s, e := d.DB.Source(a.SourceID)
 	if e != nil {
 		return e
@@ -479,8 +551,15 @@ func (d *Downloader) RedownloadTaskWithStrategy(ctx context.Context, id int64, s
 	if s.Deleted {
 		return 0, errors.New("请先重新添加该订阅源")
 	}
-	if _, e = d.taskTarget(ctx, a, s); e != nil {
-		return 0, e
+	cloud,e:=d.cloudTask(a)
+	if e!=nil{return 0,e}
+	if !cloud{
+		if _, e = d.taskTarget(ctx, a, s); e != nil {
+			return 0, e
+		}
+	}
+	if strategy=="overwrite" && (cloud||drive.IsRemote(a.FinalPath)){
+		return 0,errors.New("网盘重新下载仅支持保留原文件")
 	}
 	switch a.Status {
 	case "downloading", "paused":

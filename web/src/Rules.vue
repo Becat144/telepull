@@ -31,6 +31,8 @@ function update(key:keyof Rule,value:unknown) {
       <input :value="rules[key]?.join('，')" :placeholder="override ? '继承' : '不限'" @change="update(key,($event.target as HTMLInputElement).value.trim() ? ($event.target as HTMLInputElement).value.split(/[,，]/).map(s=>s.trim()).filter(Boolean) : '')">
     </label>
     <label>排除正则表达式<input :value="rules.exclude_regex" :placeholder="override ? '继承' : '不限'" @input="update('exclude_regex',($event.target as HTMLInputElement).value)"></label>
-    <button v-if="override" type="button" @click="rules={}">全部恢复继承</button>
+    <div v-if="override" class="row end">
+      <button type="button" class="plain" @click="rules={}">全部恢复继承</button>
+    </div>
   </div>
 </template>

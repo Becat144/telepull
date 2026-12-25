@@ -2,24 +2,31 @@
 import { computed, onMounted, ref } from 'vue'
 import { AlertTriangle, ArrowRight, ChevronDown, Plus, RotateCcw, Rss, Server, Upload } from 'lucide-vue-next'
 import { duration, refresh, repeat, run, when } from './api'
-import type { ProxyImportResponse, ProxyNodeItem, ProxyStatus, ProxySubscriptionView } from './models'
-import { listProxyNodes, listProxySubscriptions, proxyModeLabel, proxyStateMeta, retryProxy } from './proxyApi'
+import type { ProxyImportResponse, ProxyNodeItem, ProxyNodeTestResult, ProxyStatus } from './models'
+import { listProxyNodes, listProxySubscriptions, proxyModeLabel, proxyStateMeta, retryProxy, type ProxySubscriptionItem } from './proxyApi'
 import ProxyImport from './ProxyImport.vue'
 import ProxyNodes from './ProxyNodes.vue'
 import ProxySubscriptions from './ProxySubscriptions.vue'
 
-const props = defineProps<{ status: ProxyStatus; wizard?: boolean; locked: boolean }>()
+const props = defineProps<{
+  status: ProxyStatus
+  wizard?: boolean
+  locked: boolean
+  nodeResults?: Record<string, ProxyNodeTestResult>
+}>()
 const emit = defineEmits<{
   updated: [status: ProxyStatus]
   revision: [value: number]
   busy: [value: boolean]
+  catalog: [nodes: ProxyNodeItem[], subscriptions: ProxySubscriptionItem[]]
+  tested: [nodeId: string, result: ProxyNodeTestResult]
   recheck: []
   next: []
 }>()
 
 const tab = ref<'nodes' | 'subs'>('nodes')
 const nodes = ref<ProxyNodeItem[]>([])
-const subscriptions = ref<ProxySubscriptionView[]>([])
+const subscriptions = ref<ProxySubscriptionItem[]>([])
 const nodeList = ref<InstanceType<typeof ProxyNodes>>()
 const loading = ref(false)
 const retrying = ref(false)
@@ -59,7 +66,10 @@ async function loadAll(revision?: number) {
       emit('revision', res.revision)
     }),
   ])
-  if (request === sequence) loading.value = false
+  if (request === sequence) {
+    loading.value = false
+    emit('catalog', nodes.value, subscriptions.value)
+  }
 }
 
 defineExpose({ loadAll })
@@ -156,8 +166,9 @@ function handleActivated(next: ProxyStatus) {
 
     <ProxyNodes
       v-show="tab === 'nodes'" ref="nodeList" :nodes="nodes" :subscriptions="subscriptions"
-      :status="status" :loading="loading" :locked="locked" :missing="missing"
-      @refresh="loadAll" @updated="handleActivated" @busy="emit('busy', $event)" @recheck="emit('recheck')"
+      :status="status" :loading="loading" :locked="locked" :missing="missing" :external-results="nodeResults"
+      @refresh="loadAll" @updated="handleActivated" @busy="emit('busy', $event)"
+      @tested="(id, res) => emit('tested', id, res)" @recheck="emit('recheck')"
     />
     <ProxySubscriptions
       v-model:adding="adding" :visible="tab === 'subs'" :subscriptions="subscriptions"

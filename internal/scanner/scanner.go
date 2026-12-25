@@ -32,6 +32,7 @@ type Request struct {
 	SourceID                               int64
 	Mode                                   string
 	FromID, ToID, FromDate, ToDate, Recent int64
+	PreviewFromID, PreviewUpperBound       int64
 }
 
 type snapshot struct {
@@ -51,9 +52,13 @@ func SkipReasons(j store.ScanJob) map[ruleengine.SkipReason]int64 {
 
 type Preview struct {
 	poller.Stats
+	FromID          int64
 	UpperBoundMsgID int64
+	Sampled         bool
 	Rule            ruleengine.Rule
 }
+
+const maxPreviewSpan = 10000
 
 func (s *Scanner) prepare(ctx context.Context, r Request) (snapshot, store.Source, error) {
 	a, e := s.DB.Source(r.SourceID)
@@ -66,6 +71,11 @@ func (s *Scanner) prepare(ctx context.Context, r Request) (snapshot, store.Sourc
 	rule, e := s.Rule.WithOverrides([]byte(a.FilterRulesJSON))
 	if e != nil {
 		return snapshot{}, a, e
+	}
+	if r.PreviewFromID >= 1 && r.PreviewUpperBound >= r.PreviewFromID {
+		r.FromID = r.PreviewFromID
+		r.ToID = r.PreviewUpperBound
+		return snapshot{Request: r, Rule: rule}, a, nil
 	}
 	latest, e := poller.Latest(ctx, s.Sessions, engine.Scan, a)
 	if e != nil {
@@ -147,8 +157,14 @@ func (s *Scanner) PreviewScan(ctx context.Context, r Request) (Preview, error) {
 	if e != nil {
 		return Preview{}, e
 	}
+	startID := p.FromID
+	sampled := false
+	if p.ToID >= p.FromID && p.ToID-p.FromID+1 > maxPreviewSpan {
+		startID = p.ToID - maxPreviewSpan + 1
+		sampled = true
+	}
 	m := poller.Merge{Rule: p.Rule, Source: a, GlobalRouting: s.GlobalRouting, AllowedRoots: s.AllowedRoots, JobID: -1}
-	for cursor := p.FromID - 1; cursor < p.ToID; {
+	for cursor := startID - 1; cursor < p.ToID; {
 		msgs, hi, e := s.window(ctx, a, p, cursor)
 		if e != nil {
 			return Preview{}, e
@@ -158,7 +174,7 @@ func (s *Scanner) PreviewScan(ctx context.Context, r Request) (Preview, error) {
 		}
 		cursor = hi
 	}
-	return Preview{m.Stats, p.ToID, p.Rule}, nil
+	return Preview{Stats: m.Stats, FromID: p.FromID, UpperBoundMsgID: p.ToID, Sampled: sampled, Rule: p.Rule}, nil
 }
 
 func (s *Scanner) change(ctx context.Context, id int64, to string) error {

@@ -4,7 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
 )
@@ -85,6 +89,11 @@ func (tx *Tx) EnqueueOrRetryTx(req EnqueueRequest) (int64, error) {
 		}
 		if dup {
 			return 0, ErrDuplicate
+		}
+	}
+	if !req.ForceRedownload && req.RetryID == 0 && a.TGFileUniqueID != "" {
+		if err := tx.checkOtherProfiles(a.TGFileUniqueID); err != nil {
+			return 0, err
 		}
 	}
 	if req.RetryID == 0 {
@@ -314,8 +323,102 @@ func (tx *Tx) Published(f Fence, path string) error {
 }
 
 func (tx *Tx) SetAssets(f Fence, nfo, poster bool) error {
-	return tx.update(f, `nfo_generated=?,poster_generated=?,publish_state=CASE WHEN status='completed' THEN 'committed' ELSE 'assets_done' END`,
-		"status='completed' OR (status='moving' AND publish_state IN ('published','assets_done'))", nfo, poster)
+	return tx.SetAssetsWithWarning(f, nfo, poster, "")
+}
+
+func (tx *Tx) SetAssetsWithWarning(f Fence, nfo, poster bool, warning string) error {
+	return tx.update(f, `nfo_generated=?,poster_generated=?,asset_warning=?,publish_state=CASE WHEN status='completed' THEN 'committed' ELSE 'assets_done' END`,
+		"status='completed' OR (status='moving' AND publish_state IN ('published','assets_done'))", nfo, poster, redact.RedactString(warning))
+}
+
+func (tx *Tx) SetTasksMediaRefreshState(ids []int64, state, errMsg string, refreshedAt *int64) error {
+	cleanErr := redact.RedactString(errMsg)
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if refreshedAt != nil {
+			if err := tx.exec("UPDATE download_tasks SET media_refresh_state=?,media_refresh_error=?,media_refreshed_at=? WHERE id=?", state, cleanErr, *refreshedAt, id); err != nil {
+				return err
+			}
+		} else {
+			if err := tx.exec("UPDATE download_tasks SET media_refresh_state=?,media_refresh_error=? WHERE id=?", state, cleanErr, id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) EnqueueMediaRefreshJob(ctx context.Context, taskID int64, itemJSON string, targetURL string, dueAt int64) (int64, error) {
+	var jobID int64
+	err := s.Write(ctx, func(tx *Tx) error {
+		var existing MediaRefreshJob
+		err := tx.db.Get(&existing, "SELECT * FROM media_refresh_jobs WHERE status='pending' AND attempts=0 AND target_url=? ORDER BY id DESC LIMIT 1", targetURL)
+		if err == nil && existing.NextRetryAt >= dueAt-60 {
+			var ids []int64
+			_ = json.Unmarshal([]byte(existing.TaskIDsJSON), &ids)
+			if !slices.Contains(ids, taskID) {
+				ids = append(ids, taskID)
+			}
+			var items []json.RawMessage
+			_ = json.Unmarshal([]byte(existing.ItemsJSON), &items)
+			if strings.TrimSpace(itemJSON) != "" {
+				items = append(items, json.RawMessage(itemJSON))
+			}
+			idsBytes, _ := json.Marshal(ids)
+			itemsBytes, _ := json.Marshal(items)
+			nextDue := min(existing.NextRetryAt, dueAt)
+			if err := tx.exec("UPDATE media_refresh_jobs SET task_ids_json=?,items_json=?,next_retry_at=?,updated_at=unixepoch() WHERE id=?", string(idsBytes), string(itemsBytes), nextDue, existing.ID); err != nil {
+				return err
+			}
+			jobID = existing.ID
+		} else {
+			idsBytes, _ := json.Marshal([]int64{taskID})
+			itemsJSON := "[]"
+			if strings.TrimSpace(itemJSON) != "" {
+				itemsJSON = "[" + itemJSON + "]"
+			}
+			if err := tx.db.Get(&jobID, "INSERT INTO media_refresh_jobs(task_ids_json,items_json,target_url,status,attempts,next_retry_at) VALUES(?,?,?,'pending',0,?) RETURNING id", string(idsBytes), itemsJSON, targetURL, dueAt); err != nil {
+				return err
+			}
+		}
+		return tx.SetTasksMediaRefreshState([]int64{taskID}, "pending", "", nil)
+	})
+	return jobID, err
+}
+
+func (s *Store) DueMediaRefreshJobs(now int64, limit int) ([]MediaRefreshJob, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	var rows []MediaRefreshJob
+	return rows, s.reader.Select(&rows, "SELECT * FROM media_refresh_jobs WHERE status='pending' AND next_retry_at<=? ORDER BY next_retry_at ASC, id ASC LIMIT ?", now, limit)
+}
+
+func (s *Store) CompleteMediaRefreshJob(ctx context.Context, jobID int64, taskIDs []int64, now int64) error {
+	return s.Write(ctx, func(tx *Tx) error {
+		if err := tx.exec("UPDATE media_refresh_jobs SET status='sent',last_error='',updated_at=unixepoch() WHERE id=?", jobID); err != nil {
+			return err
+		}
+		return tx.SetTasksMediaRefreshState(taskIDs, "sent", "", &now)
+	})
+}
+
+func (s *Store) FailMediaRefreshJob(ctx context.Context, jobID int64, taskIDs []int64, attempts int, nextRetryAt int64, errMsg string, permanent bool) error {
+	cleanErr := redact.RedactString(errMsg)
+	return s.Write(ctx, func(tx *Tx) error {
+		jobStatus := "pending"
+		taskState := "pending"
+		if permanent {
+			jobStatus = "failed"
+			taskState = "failed"
+		}
+		if err := tx.exec("UPDATE media_refresh_jobs SET status=?,attempts=?,next_retry_at=?,last_error=?,updated_at=unixepoch() WHERE id=?", jobStatus, attempts, nextRetryAt, cleanErr, jobID); err != nil {
+			return err
+		}
+		return tx.SetTasksMediaRefreshState(taskIDs, taskState, cleanErr, nil)
+	})
 }
 
 func (tx *Tx) Complete(f Fence) error {
@@ -327,8 +430,37 @@ func (tx *Tx) Complete(f Fence) error {
 	if err != nil {
 		return err
 	}
+	if a.RedownloadStrategy == "overwrite" && a.ReplacesTaskID != nil {
+		if err := tx.exec("UPDATE download_tasks SET superseded_by_task_id=? WHERE id=? AND status='completed' AND superseded_by_task_id IS NULL", a.ID, *a.ReplacesTaskID); err != nil {
+			return err
+		}
+	}
+	if a.FinalPath != "" {
+		if err := tx.exec("UPDATE download_tasks SET superseded_by_task_id=? WHERE id!=? AND status='completed' AND final_path=? AND superseded_by_task_id IS NULL", a.ID, a.ID, a.FinalPath); err != nil {
+			return err
+		}
+	}
 	return tx.SaveDownloaded(&Downloaded{AccountID: a.AccountID, PeerKey: a.PeerKey, MsgID: a.MsgID, TGFileUniqueID: a.TGFileUniqueID,
 		FileSize: a.VerifiedSize, FileSHA256: a.VerifiedSHA256, FinalPath: a.FinalPath})
+}
+
+func (s *Store) ActiveOwnerForPath(finalPath string, excludeTaskID int64) (int64, error) {
+	trimmed := strings.TrimSpace(finalPath)
+	if trimmed == "" {
+		return 0, nil
+	}
+	clean := filepath.Clean(trimmed)
+	var ownerID int64
+	err := s.reader.Get(&ownerID, `SELECT id FROM download_tasks
+ WHERE status='completed'
+   AND superseded_by_task_id IS NULL
+   AND id!=?
+   AND (final_path=? OR final_path=?)
+ ORDER BY id DESC LIMIT 1`, excludeTaskID, finalPath, clean)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return ownerID, err
 }
 
 func (tx *Tx) DeleteTask(id int64) error {
@@ -341,7 +473,7 @@ func (tx *Tx) DeleteDownloadedByMsg(accountID int64, peerKey string, msgID int64
 
 func (s *Store) CompletedTasks() ([]Task, error) {
 	var rows []Task
-	return rows, s.reader.Select(&rows, "SELECT * FROM download_tasks WHERE status='completed' ORDER BY id")
+	return rows, s.reader.Select(&rows, "SELECT * FROM download_tasks WHERE status='completed' AND superseded_by_task_id IS NULL ORDER BY id")
 }
 
 func (s *Store) CompletedTasksBySource(sourceID int64) ([]Task, error) {
@@ -349,7 +481,7 @@ func (s *Store) CompletedTasksBySource(sourceID int64) ([]Task, error) {
 	if sourceID <= 0 {
 		return s.CompletedTasks()
 	}
-	return rows, s.reader.Select(&rows, "SELECT * FROM download_tasks WHERE status='completed' AND source_id=? ORDER BY id", sourceID)
+	return rows, s.reader.Select(&rows, "SELECT * FROM download_tasks WHERE status='completed' AND superseded_by_task_id IS NULL AND source_id=? ORDER BY id", sourceID)
 }
 
 // ArchivedRoutingUpdate 描述离线整理后需要同步写入任务记录的路由与规则元数据。

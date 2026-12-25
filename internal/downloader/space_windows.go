@@ -19,5 +19,5 @@ func space(p string) (Volume, error) {
 	}
 	h := fnv.New64a()
 	h.Write([]byte(strings.ToUpper(filepath.VolumeName(p))))
-	return Volume{h.Sum64(), n}, nil
+	return Volume{ID: h.Sum64(), Free: n}, nil
 }

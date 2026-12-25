@@ -149,16 +149,22 @@ type CompletedItem struct {
 }
 
 type Manager struct {
-	mu            sync.Mutex
-	cfg           Config
-	proxyProvider func() string
-	provider      proxy.Provider
-	onError       func(error)
-	TelegramBase  string // 测试可覆写，默认 https://api.telegram.org
-	pending       []CompletedItem
-	flushTimer    *time.Timer
-	cooldowns     map[string]time.Time
-	closed        bool
+	mu               sync.Mutex
+	cfg              Config
+	proxyProvider    func() string
+	provider         proxy.Provider
+	onError          func(error)
+	TelegramBase     string // 测试可覆写，默认 https://api.telegram.org
+	SkipMediaRefresh bool   // 启用持久化刷新队列时由服务端统一调度 media_refresh_jobs
+	pending          []CompletedItem
+	flushTimer       *time.Timer
+	cooldowns        map[string]time.Time
+	closed           bool
+}
+
+// TriggerMediaRefresh 暴露媒体库刷新回调供持久化队列 worker 调用。
+func (m *Manager) TriggerMediaRefresh(ctx context.Context, rawURL string, items []CompletedItem) error {
+	return m.triggerMediaRefresh(ctx, rawURL, items)
 }
 
 // SetProxyProvider 注入运行时代理提供器（Acquire + Release）。
@@ -226,7 +232,7 @@ func (m *Manager) NotifyCompleted(item CompletedItem) {
 	}
 	cfg := m.cfg
 	wantPush := m.hasEvent(cfg, "completed") && (cfg.TelegramEnabled || cfg.WebhookEnabled)
-	wantMedia := cfg.MediaRefreshEnabled && cfg.MediaRefreshURL != ""
+	wantMedia := !m.SkipMediaRefresh && cfg.MediaRefreshEnabled && cfg.MediaRefreshURL != ""
 	if !wantPush && !wantMedia {
 		m.mu.Unlock()
 		return
@@ -261,7 +267,7 @@ func (m *Manager) flushCompleted() {
 func (m *Manager) dispatchCompleted(cfg Config, items []CompletedItem) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if cfg.MediaRefreshEnabled && cfg.MediaRefreshURL != "" {
+	if !m.SkipMediaRefresh && cfg.MediaRefreshEnabled && cfg.MediaRefreshURL != "" {
 		if err := m.triggerMediaRefresh(ctx, cfg.MediaRefreshURL, items); err != nil && m.onError != nil {
 			m.onError(fmt.Errorf("媒体库刷新回调失败: %w", err))
 		}

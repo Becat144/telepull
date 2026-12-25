@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -81,6 +82,7 @@ func (s *Server) watchAuth() {
 
 func (s *Server) newDownloader() *downloader.Downloader {
 	d := downloader.New(s.db, s.sessions, s.cfg.PkgVar, s.cfg.AllowedRoots)
+	d.Drive = s.driveService()
 	d.Assets = media.New(s.db, s.settings.FFmpegPath)
 	d.Categories = s.settings.Categories
 	d.GlobalRouting = s.effectiveGlobalRouting()
@@ -96,13 +98,17 @@ func (s *Server) newDownloader() *downloader.Downloader {
 		s.lastRPCAt.Store(time.Now().Unix())
 		if s.notifier != nil {
 			raw := ruleengine.RawMessage{MsgID: a.MsgID, Caption: a.Caption, FileName: a.FileName}
-			s.notifier.NotifyCompleted(notify.CompletedItem{
+			item := notify.CompletedItem{
 				Title:     raw.DisplayTitle(),
 				Channel:   src.Title,
 				Category:  a.ResolvedCategory,
 				FinalPath: a.FinalPath,
 				Size:      a.FileSize,
-			})
+			}
+			s.notifier.NotifyCompleted(item)
+			if cfg := s.notifier.Config(); cfg.MediaRefreshEnabled && cfg.MediaRefreshURL != "" {
+				s.enqueueMediaRefresh(a, item, cfg)
+			}
 		}
 	}
 	d.OnTaskFailed = func(a store.Task, reason string) {
@@ -224,6 +230,16 @@ func (s *Server) applyBound(group *engine.Sessions, e error, dlOnline bool) erro
 	if group == nil {
 		return e
 	}
+	s.rebindMu.Lock()
+	recovered := s.rebindAttempts > 0
+	s.rebindAttempts = 0
+	s.nextRebindAt = time.Time{}
+	s.rebindMu.Unlock()
+	if recovered {
+		_ = s.db.Write(s.ctx, func(tx *store.Tx) error {
+			return tx.Audit(store.AuditLog{Level: "info", Category: "recovery", Message: "Telegram 会话已自动重新绑定并恢复"})
+		})
+	}
 	s.lastRPCAt.Store(time.Now().Unix())
 	s.recordAccountProbe(group.Account())
 	// 确保首次启动和未手动刷新缓存时也能直接选择收藏夹。
@@ -242,6 +258,211 @@ func (s *Server) applyBound(group *engine.Sessions, e error, dlOnline bool) erro
 
 func savedDialog(id int64) store.Dialog {
 	return store.Dialog{PeerKey: engine.FormatPeerKey("saved", id), PeerType: "saved", RawPeerID: id, TDLChatArg: strconv.FormatInt(id, 10), Title: "收藏夹 Saved Messages"}
+}
+
+var (
+	mediaRefreshBackoffs = []time.Duration{10 * time.Second, 30 * time.Second, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
+	rebindBackoffs       = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second}
+)
+
+func (s *Server) enqueueMediaRefresh(a store.Task, item notify.CompletedItem, cfg notify.Config) {
+	itemBytes, _ := json.Marshal(item)
+	dueAt := time.Now().Unix() + int64(cfg.BatchWindowSec)
+	if _, err := s.db.EnqueueMediaRefreshJob(s.ctx, a.ID, string(itemBytes), cfg.MediaRefreshURL, dueAt); err != nil {
+		s.audit("notify", err)
+	}
+}
+
+func (s *Server) enqueueImmediateMediaRefresh(ctx context.Context, a store.Task) error {
+	if s.notifier == nil {
+		return errors.New("通知管理器未初始化")
+	}
+	cfg := s.notifier.Config()
+	if !cfg.MediaRefreshEnabled || cfg.MediaRefreshURL == "" {
+		return errors.New("请先在「通知与联动」中启用并配置媒体库刷新回调地址")
+	}
+	src, err := s.db.Source(a.SourceID)
+	if err != nil {
+		return err
+	}
+	raw := ruleengine.RawMessage{MsgID: a.MsgID, Caption: a.Caption, FileName: a.FileName}
+	item := notify.CompletedItem{
+		Title:     raw.DisplayTitle(),
+		Channel:   src.Title,
+		Category:  a.ResolvedCategory,
+		FinalPath: a.FinalPath,
+		Size:      a.FileSize,
+	}
+	itemBytes, _ := json.Marshal(item)
+	_, err = s.db.EnqueueMediaRefreshJob(ctx, a.ID, string(itemBytes), cfg.MediaRefreshURL, time.Now().Unix())
+	if err == nil {
+		if counts, e := s.db.TaskCounts(); e == nil {
+			s.hub.broadcast("task_status", M{"counts": counts})
+		}
+	}
+	return err
+}
+
+func (s *Server) processDueMediaRefresh(ctx context.Context) {
+	if s.notifier == nil {
+		return
+	}
+	now := time.Now().Unix()
+	jobs, err := s.db.DueMediaRefreshJobs(now, 10)
+	if err != nil || len(jobs) == 0 {
+		return
+	}
+	changed := false
+	for _, job := range jobs {
+		if ctx.Err() != nil {
+			return
+		}
+		var taskIDs []int64
+		_ = json.Unmarshal([]byte(job.TaskIDsJSON), &taskIDs)
+		var items []notify.CompletedItem
+		_ = json.Unmarshal([]byte(job.ItemsJSON), &items)
+		callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := s.notifier.TriggerMediaRefresh(callCtx, job.TargetURL, items)
+		cancel()
+		if err == nil {
+			_ = s.db.CompleteMediaRefreshJob(ctx, job.ID, taskIDs, time.Now().Unix())
+			changed = true
+			continue
+		}
+		nextAttempts := job.Attempts + 1
+		permanent := nextAttempts >= len(mediaRefreshBackoffs)
+		delay := mediaRefreshBackoffs[min(nextAttempts-1, len(mediaRefreshBackoffs)-1)]
+		nextRetry := time.Now().Add(delay).Unix()
+		_ = s.db.FailMediaRefreshJob(ctx, job.ID, taskIDs, nextAttempts, nextRetry, err.Error(), permanent)
+		s.audit("notify", fmt.Errorf("媒体库刷新回调失败(第 %d 次): %w", nextAttempts, err))
+		changed = true
+	}
+	if changed {
+		if counts, e := s.db.TaskCounts(); e == nil {
+			s.hub.broadcast("task_status", M{"counts": counts})
+		}
+	}
+}
+
+func (s *Server) mediaRefreshLoop() {
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-tick.C:
+			s.processDueMediaRefresh(s.ctx)
+		}
+	}
+}
+
+func (s *Server) scheduleRebind(reason string) {
+	s.rebindMu.Lock()
+	if s.ctx.Err() != nil || !s.hasTDLSession("control") || !s.proxyReady() {
+		s.rebindMu.Unlock()
+		return
+	}
+	if !s.nextRebindAt.IsZero() && time.Now().Before(s.nextRebindAt) {
+		s.rebindMu.Unlock()
+		return
+	}
+	s.mu.RLock()
+	shouldBind := s.sessions == nil && s.flow == nil && s.bindCancel == nil
+	s.mu.RUnlock()
+	if !shouldBind {
+		s.rebindMu.Unlock()
+		return
+	}
+	attempt := s.rebindAttempts
+	s.rebindAttempts++
+	delay := rebindBackoffs[min(attempt, len(rebindBackoffs)-1)]
+	s.nextRebindAt = time.Now().Add(delay)
+	s.rebindMu.Unlock()
+
+	_ = s.db.Write(s.ctx, func(tx *store.Tx) error {
+		return tx.Audit(store.AuditLog{Level: "info", Category: "recovery", Message: reason})
+	})
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.bindAsync()
+	}()
+}
+
+func (s *Server) healthComponents() M {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.healthComponentsLocked()
+}
+
+func (s *Server) healthComponentsLocked() M {
+	engineStatus, engineDetail := "ok", s.api.Mode()+" "+s.version
+	if s.version == "" {
+		engineStatus, engineDetail = "down", "下载引擎未就绪"
+	}
+
+	proxyStatus, proxyDetail := "ok", "直连"
+	if s.proxyMgr != nil {
+		st := s.proxyMgr.Status()
+		switch st.Mode {
+		case proxy.ModeExternal:
+			proxyDetail = "外部代理 " + st.ExternalHost
+		case proxy.ModeBuiltin:
+			switch st.State {
+			case proxy.StateRunning:
+				proxyStatus, proxyDetail = "ok", "内置代理运行中"
+			case proxy.StateStarting, proxy.StateSwitching, proxy.StateBackoff:
+				proxyStatus, proxyDetail = "degraded", "内置代理重连/切换中 ("+string(st.State)+")"
+			case proxy.StateFailed:
+				proxyStatus, proxyDetail = "down", "内置代理故障: "+st.LastErrorCode
+			default:
+				proxyStatus, proxyDetail = "degraded", "内置代理状态: "+string(st.State)
+			}
+		}
+	}
+
+	ss := s.sessions
+	sessErr := s.sessionError
+	tgStatus, tgDetail := "ok", "已在线"
+	if ss == nil {
+		tgStatus, tgDetail = "down", "未登录或已离线"
+		if sessErr != "" {
+			tgDetail = redact.RedactString(sessErr)
+		}
+	} else if until := ss.BackoffUntil(); until.After(time.Now()) {
+		tgStatus, tgDetail = "degraded", "Telegram 限流冷却中"
+	}
+
+	storageStatus, storageDetail := "ok", "存储空间正常"
+	diskPaused, _ := s.db.DiskPaused()
+	vols := s.volumes()
+	if diskPaused > 0 {
+		storageStatus, storageDetail = "down", fmt.Sprintf("%d 个任务因存储异常暂停", diskPaused)
+	} else {
+		for _, v := range vols {
+			if v.Warning {
+				storageStatus, storageDetail = "degraded", "存在低空间或不可用目录"
+				break
+			}
+		}
+	}
+
+	queueStatus, queueDetail := "ok", "运行正常"
+	counts, _ := s.db.TaskCounts()
+	if s.paused.Load() {
+		queueStatus, queueDetail = "degraded", "队列已手动暂停"
+	} else if counts["failed"] > 0 {
+		queueStatus, queueDetail = "degraded", fmt.Sprintf("%d 个任务失败待处理", counts["failed"])
+	}
+
+	return M{
+		"engine":   M{"status": engineStatus, "detail": engineDetail},
+		"proxy":    M{"status": proxyStatus, "detail": proxyDetail},
+		"telegram": M{"status": tgStatus, "detail": tgDetail},
+		"storage":  M{"status": storageStatus, "detail": storageDetail},
+		"queue":    M{"status": queueStatus, "detail": queueDetail},
+	}
 }
 
 func (s *Server) downloadLoop(ctx context.Context) {

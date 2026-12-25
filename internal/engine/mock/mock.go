@@ -23,6 +23,7 @@ import (
 type Engine struct {
 	mu             sync.RWMutex
 	videoPath      string
+	userID         int64
 	Accounts       map[string]int64
 	Dialogs        []engine.Dialog
 	Messages       map[string][]engine.Message
@@ -34,8 +35,12 @@ type Engine struct {
 var _ engine.TelegramEngine = (*Engine)(nil)
 
 func New() *Engine {
-	m := &Engine{Accounts: map[string]int64{"control": 42, "download": 42}, Messages: make(map[string][]engine.Message)}
-	for _, d := range []engine.Dialog{{PeerType: "channel", RawPeerID: 1, Title: "演示频道"}, {PeerType: "chat", RawPeerID: 2, Title: "演示群组"}, {PeerType: "saved", RawPeerID: 42, Title: "收藏夹"}} {
+	return NewForUser(42)
+}
+
+func NewForUser(id int64) *Engine {
+	m := &Engine{userID: id, Accounts: map[string]int64{"control": id, "download": id}, Messages: make(map[string][]engine.Message)}
+	for _, d := range []engine.Dialog{{PeerType: "channel", RawPeerID: 1, Title: "演示频道"}, {PeerType: "chat", RawPeerID: 2, Title: "演示群组"}, {PeerType: "saved", RawPeerID: id, Title: "收藏夹"}} {
 		d.PeerKey = engine.FormatPeerKey(d.PeerType, d.RawPeerID)
 		d.TDLChatArg = fmt.Sprint(d.RawPeerID)
 		m.Dialogs = append(m.Dialogs, d)
@@ -139,7 +144,7 @@ func (m *Engine) login(ctx context.Context, ns string, emit func(engine.LoginEve
 			if emit != nil {
 				data := "mock"
 				if k == "desktop_account" {
-					data = `["42"]`
+					data = fmt.Sprintf(`["%d"]`, m.userID)
 				}
 				emit(engine.LoginEvent{Kind: k, Data: data})
 			}
@@ -156,7 +161,7 @@ func (m *Engine) login(ctx context.Context, ns string, emit func(engine.LoginEve
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if s.err = ctx.Err(); s.err == nil {
-			m.Accounts[ns] = 42
+			m.Accounts[ns] = m.userID
 		}
 	}()
 	return s, nil
@@ -203,6 +208,9 @@ func (m *Engine) DownloadBatch(ctx context.Context, ns string, r engine.Download
 		return m.DownloadHook(ctx, ns, r, progress)
 	}
 	v := engine.DownloadBatchResult{TaskErrors: make(map[int64]error)}
+	if r.Stream != nil {
+		return v, errors.New("模拟引擎不支持 Google Drive 实际上传")
+	}
 	for _, a := range r.Items {
 		if err := ctx.Err(); err != nil {
 			return v, err

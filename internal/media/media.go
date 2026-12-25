@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/childproc"
@@ -64,6 +65,10 @@ type nfo struct {
 	Episode   int64    `xml:"episode,omitempty"`
 }
 
+func isSyncUnsupported(err error) bool {
+	return errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EBADF)
+}
+
 func atomic(path string, write func(*os.File) error) error {
 	f, e := os.CreateTemp(filepath.Dir(path), ".tg-asset-*")
 	if e != nil {
@@ -71,7 +76,9 @@ func atomic(path string, write func(*os.File) error) error {
 	}
 	defer os.Remove(f.Name())
 	if e = write(f); e == nil {
-		e = f.Sync()
+		if syncErr := f.Sync(); !isSyncUnsupported(syncErr) {
+			e = syncErr
+		}
 	}
 	if e = errors.Join(e, f.Close()); e != nil {
 		return e
@@ -79,6 +86,7 @@ func atomic(path string, write func(*os.File) error) error {
 	if e = os.Rename(f.Name(), path); e != nil {
 		return e
 	}
+	_ = config.EnsureSharedFile(path)
 	if runtime.GOOS == "windows" {
 		return nil
 	}
@@ -86,7 +94,11 @@ func atomic(path string, write func(*os.File) error) error {
 	if e != nil {
 		return e
 	}
-	return errors.Join(dir.Sync(), dir.Close())
+	syncErr := dir.Sync()
+	if isSyncUnsupported(syncErr) {
+		syncErr = nil
+	}
+	return errors.Join(syncErr, dir.Close())
 }
 
 func writeXML(path string, v nfo) error {
@@ -144,12 +156,16 @@ func copyPosterExclusive(src, dst string) error {
 	}
 	_, err = io.Copy(out, in)
 	if err == nil {
-		err = out.Sync()
+		if syncErr := out.Sync(); !isSyncUnsupported(syncErr) {
+			err = syncErr
+		}
 	}
 	if err = errors.Join(err, out.Close()); err != nil {
 		_ = os.Remove(dst)
+		return err
 	}
-	return err
+	_ = config.EnsureSharedFile(dst)
+	return nil
 }
 
 func taskGenresAndTags(a store.Task, raw ruleengine.RawMessage) (genres, tags []string) {
@@ -287,36 +303,69 @@ func (g *Generator) RegenerateAssets(ctx context.Context, taskID int64) error {
 		return errors.New("归档视频校验失败")
 	}
 	v := g.GenerateAssets(ctx, a, s)
-	return errors.Join(v.Warning, g.db.Write(ctx, func(tx *store.Tx) error { return tx.SetAssets(a.Fence(), v.NFO, v.Poster) }))
+	warnStr := ""
+	if v.Warning != nil {
+		warnStr = v.Warning.Error()
+	}
+	return errors.Join(v.Warning, g.db.Write(ctx, func(tx *store.Tx) error { return tx.SetAssetsWithWarning(a.Fence(), v.NFO, v.Poster, warnStr) }))
 }
 
-// RemoveTaskFiles 在白名单校验通过后安全移除单条任务对应的视频及同名伴生元数据，绝不递归删除目录。
-func RemoveTaskFiles(a store.Task, s store.Source, allowedRoots []string) error {
+// RemoveResult 记录单条任务物理文件清理的逐项结果与非致命警告。
+type RemoveResult struct {
+	VideoRemoved bool     `json:"video_removed"`
+	Removed      []string `json:"removed,omitempty"`
+	Warnings     []string `json:"warnings,omitempty"`
+}
+
+// RemoveTaskFiles 在白名单与大小校验通过后安全移除单条任务对应的视频及同名伴生元数据，绝不递归删除目录。
+func RemoveTaskFiles(a store.Task, s store.Source, allowedRoots []string) (RemoveResult, error) {
+	var res RemoveResult
 	if strings.TrimSpace(a.FinalPath) == "" {
-		return nil
+		return res, nil
 	}
 	real, err := config.ValidateAllowedPath(a.FinalPath, allowedRoots)
 	if err != nil {
-		return err
+		return res, err
 	}
 	if real != filepath.Clean(a.FinalPath) {
-		return errors.New("拒绝删除包含符号链接的归档路径")
+		return res, errors.New("拒绝删除包含符号链接的归档路径")
 	}
-	if err := os.Remove(real); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	info, statErr := os.Lstat(real)
+	if statErr == nil {
+		if !info.Mode().IsRegular() {
+			return res, errors.New("归档目标不是常规文件，已中止删除")
+		}
+		if a.VerifiedSize > 0 && info.Size() != a.VerifiedSize {
+			return res, errors.New("归档文件大小与记录不符，可能已被新文件替换，已中止删除本地文件")
+		}
+		if err := os.Remove(real); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return res, err
+		} else if err == nil {
+			res.VideoRemoved = true
+			res.Removed = append(res.Removed, real)
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return res, statErr
 	}
 	stem := strings.TrimSuffix(real, filepath.Ext(real))
 	for _, asset := range []string{stem + ".nfo", stem + "-poster.jpg", stem + "-thumb.jpg"} {
-		if err := os.Remove(asset); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		if err := os.Remove(asset); err == nil {
+			res.Removed = append(res.Removed, asset)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("伴生文件清理失败(%s): %v", filepath.Base(asset), err))
 		}
 	}
 	if a.EffectiveMediaMode(s) == "movie" {
 		dir := filepath.Dir(real)
 		for _, name := range []string{"poster.jpg", "fanart.jpg"} {
-			_ = os.Remove(filepath.Join(dir, name))
+			target := filepath.Join(dir, name)
+			if err := os.Remove(target); err == nil {
+				res.Removed = append(res.Removed, target)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("伴生文件清理失败(%s): %v", name, err))
+			}
 		}
 		_ = os.Remove(dir)
 	}
-	return nil
+	return res, nil
 }

@@ -1,12 +1,33 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import type { Auth, Dashboard, Page, Progress } from './models'
 
-export const appBase = (() => {
+const rootBase = (() => {
   const href = document.querySelector('base')?.getAttribute('href') || '/'
   if (!href.startsWith('/')) return '/'
   return href.endsWith('/') ? href : href + '/'
 })()
-export const appUrl = (path: string) => appBase + path.replace(/^\/+/, '')
+// 账号写入当前标签页的地址，避免其他标签页切号时误操作正在编辑的任务。
+export const profileId = location.pathname.slice(rootBase.length).match(/^a\/([a-f0-9]{16})\//)?.[1] || 'main'
+export const profileBase = (id: string) => id === 'main' ? rootBase : rootBase + 'a/' + id + '/'
+export const appBase = profileBase(profileId)
+export function appUrl(path: string) {
+  path = path.replace(/^\/+/, '')
+  const shared = path.startsWith('api/auth/') || path.startsWith('api/profiles') || path === 'plane.svg'
+  return (shared ? rootBase : appBase) + path
+}
+
+export type TelegramProfile = {
+  id: string; name: string; enabled: boolean; running: boolean; online: boolean
+  user_id: number; downloading: number; pending: number
+}
+export const profiles = ref<TelegramProfile[]>([])
+export const currentProfile = computed(() => profiles.value.find(p => p.id === profileId))
+let profileRequest = 0
+export async function refreshProfiles() {
+  const id = ++profileRequest
+  const items = await api<TelegramProfile[]>('profiles')
+  if (id === profileRequest) profiles.value = items
+}
 
 export const auth = ref<Auth>()
 export const transportSecure = computed(() => Boolean(auth.value?.transport_secure) || location.protocol === 'https:')
@@ -120,12 +141,16 @@ function connect() {
 export async function openSession() {
   auth.value = await api<Auth>('auth/status')
   if (auth.value.authenticated) {
+    await refreshProfiles()
+    if (!currentProfile.value?.running) return
     connect()
     await refresh()
   }
 }
 export function signOut() {
   session++
+  profileRequest++
+  profiles.value = []
 
   window.clearTimeout(retry)
   window.clearTimeout(refreshTimeout)

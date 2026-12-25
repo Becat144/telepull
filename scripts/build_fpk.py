@@ -174,7 +174,38 @@ def main():
         if rev.returncode == 0:
             commit = rev.stdout.strip()
     built = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    flags = f"-s -w -X main.version={args.version} -X main.commit={commit} -X main.buildTime={built}"
+    flag_parts = [
+        "-s", "-w",
+        f"-X main.version={args.version}",
+        f"-X main.commit={commit}",
+        f"-X main.buildTime={built}",
+    ]
+    # 可选内置网盘 OAuth 应用凭据（支持环境变量或仓库根目录 .env.build，不打印密钥明文）
+    drive_env: dict[str, str] = {}
+    env_file = ROOT / ".env.build"
+    if env_file.is_file():
+        for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            drive_env[k.strip()] = v.strip().strip('"').strip("'")
+    drive_pkg = "github.com/tg-fnos-dl/tg-fnos-dl/internal/drive"
+    injected_providers = []
+    for env_key, var_name, label in (
+        ("TG_FNOS_GOOGLE_CLIENT_ID", "builtinGoogleClientID", "Google ClientID"),
+        ("TG_FNOS_GOOGLE_CLIENT_SECRET", "builtinGoogleClientSecret", "Google Secret"),
+        ("TG_FNOS_ONEDRIVE_CLIENT_ID", "builtinOneDriveClientID", "OneDrive ClientID"),
+    ):
+        val = os.environ.get(env_key) or drive_env.get(env_key, "")
+        if val:
+            if any(ch.isspace() for ch in val):
+                raise SystemExit(f"环境变量 {env_key} 不能包含空白字符")
+            flag_parts.append(f"-X {drive_pkg}.{var_name}={val}")
+            injected_providers.append(label)
+    if injected_providers:
+        print("已注入内置网盘 OAuth 凭据: " + ", ".join(injected_providers), flush=True)
+    flags = " ".join(flag_parts)
     for arch in TARGETS if args.arch == "all" else [args.arch]:
         goarch = TARGETS[arch]
         stage = DIST / f"stage-{arch}"

@@ -252,3 +252,333 @@ func TestV2AccountRoutingSavedRemoteAndQuickDownload(t *testing.T) {
 		t.Fatalf("expected physical video file removed, got err=%v", err)
 	}
 }
+
+func TestOverwriteRedownloadDeleteProtection(t *testing.T) {
+	srv, _, shareA, _ := newFullTestServer(t)
+	req := authedClient(t, srv)
+	ctx := context.Background()
+
+	req("POST", "/api/telegram/dialogs/refresh", "", true)
+	srcPayload, _ := json.Marshal(M{
+		"peer_key":   "channel:1",
+		"media_mode": "flat",
+		"target_dir": shareA,
+	})
+	req("POST", "/api/sources", string(srcPayload), true)
+	req("POST", "/api/scans", `{"source_id":1,"mode":"msg_id_range","from_id":1,"to_id":1}`, true)
+	if err := srv.scanner.Step(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.dl.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	orig, err := srv.db.Task(1)
+	if err != nil || orig.Status != "completed" {
+		t.Fatalf("orig task unexpected: %+v err=%v", orig, err)
+	}
+
+	// 发起覆盖重下并完成
+	req("POST", "/api/tasks/1/redownload", `{"strategy":"overwrite"}`, true)
+	if err := srv.dl.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	origAfter, _ := srv.db.Task(1)
+	replaced, _ := srv.db.Task(2)
+	if replaced.Status != "completed" {
+		t.Fatalf("replacement task unexpected: %+v", replaced)
+	}
+	if origAfter.SupersededByTaskID == nil || *origAfter.SupersededByTaskID != replaced.ID {
+		t.Fatalf("orig task should be marked superseded by %d: %+v", replaced.ID, origAfter)
+	}
+
+	// 尝试删除旧记录并勾选 delete_files: true -> 必须返回 409 且保留磁盘文件
+	r := httptest.NewRequest("DELETE", "https://nas.local/api/tasks/1", strings.NewReader(`{"delete_files":true}`))
+	r.Header.Set("Origin", "https://nas.local")
+	r.Header.Set("X-Requested-With", "XMLHttpRequest")
+	r.Header.Set("Content-Type", "application/json")
+	loginRes := httptest.NewRequest("POST", "https://nas.local/api/auth/login", strings.NewReader(`{"password":"StrongPassword123!"}`))
+	loginRes.Header.Set("Origin", "https://nas.local")
+	loginRes.Header.Set("X-Requested-With", "XMLHttpRequest")
+	loginRes.Header.Set("Content-Type", "application/json")
+	lw := httptest.NewRecorder()
+	srv.ServeHTTP(lw, loginRes)
+	for _, c := range lw.Result().Cookies() {
+		r.AddCookie(c)
+	}
+	dw := httptest.NewRecorder()
+	srv.ServeHTTP(dw, r)
+	if dw.Code != 409 {
+		t.Fatalf("expected 409 when deleting superseded task files, got %d %s", dw.Code, dw.Body.String())
+	}
+	if _, err := os.Stat(replaced.FinalPath); err != nil {
+		t.Fatalf("active file must remain intact after blocked delete: %v", err)
+	}
+
+	// 仅清理旧历史记录（delete_files: false）应成功且文件仍在
+	req("DELETE", "/api/tasks/1", `{"delete_files":false}`, true)
+	if _, err := os.Stat(replaced.FinalPath); err != nil {
+		t.Fatalf("active file must remain intact after record-only delete: %v", err)
+	}
+
+	// 删除当前有效归档任务（delete_files: true）应成功并删盘
+	req("DELETE", "/api/tasks/2", `{"delete_files":true}`, true)
+	if _, err := os.Stat(replaced.FinalPath); !os.IsNotExist(err) {
+		t.Fatalf("active file should be deleted when deleting owner task: %v", err)
+	}
+}
+
+func TestArchiveReorgReadOnlyDraftAndPlanHash(t *testing.T) {
+	srv, _, shareA, shareB := newFullTestServer(t)
+	req := authedClient(t, srv)
+	ctx := context.Background()
+
+	req("POST", "/api/telegram/dialogs/refresh", "", true)
+	srcPayload, _ := json.Marshal(M{
+		"peer_key":   "channel:1",
+		"media_mode": "flat",
+		"target_dir": shareA,
+	})
+	req("POST", "/api/sources", string(srcPayload), true)
+	req("POST", "/api/scans", `{"source_id":1,"mode":"msg_id_range","from_id":1,"to_id":1}`, true)
+	if err := srv.scanner.Step(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.dl.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	beforeTask, _ := srv.db.Task(1)
+	beforeSettings := req("GET", "/api/settings", "", true)
+	beforeRoutingJSON, _ := json.Marshal(beforeSettings["routing"])
+
+	// 用草稿全局路由预览（把 #纪录片 移至 shareB/预览分类），验证设置未落库且文件未移动
+	draftRouting := M{
+		"routing_mode":    "custom_only",
+		"tag_ingest_mode": "all",
+		"rules": []M{
+			{
+				"name":   "草稿规则",
+				"action": "download",
+				"match":  M{"tags": []string{"纪录片"}, "tag_match": "any"},
+				"target": M{"target_dir": shareB, "category_subdir": "预览分类", "media_mode": "flat"},
+			},
+		},
+	}
+	prevBody, _ := json.Marshal(M{"dry_run": true, "source_id": 0, "draft_routing": draftRouting})
+	prev := req("POST", "/api/archive/reorg", string(prevBody), true)
+	if prev["renamed"] != float64(1) {
+		t.Fatalf("expected 1 renamed in draft preview, got %+v", prev)
+	}
+	planHash, _ := prev["plan_hash"].(string)
+	if planHash == "" {
+		t.Fatalf("expected plan_hash in preview response: %+v", prev)
+	}
+	afterPreviewSettings := req("GET", "/api/settings", "", true)
+	afterRoutingJSON, _ := json.Marshal(afterPreviewSettings["routing"])
+	if string(beforeRoutingJSON) != string(afterRoutingJSON) {
+		t.Fatalf("dry_run preview must not persist draft routing: before=%s after=%s", beforeRoutingJSON, afterRoutingJSON)
+	}
+	if _, err := os.Stat(beforeTask.FinalPath); err != nil {
+		t.Fatalf("dry_run preview must not move files: %v", err)
+	}
+
+	// 携带过期 plan_hash 执行时返回 409 且不修改设置与文件
+	staleBody, _ := json.Marshal(M{
+		"dry_run":       false,
+		"source_id":     0,
+		"plan_hash":     "0000stale",
+		"apply_draft":   true,
+		"draft_routing": draftRouting,
+	})
+	staleReq := httptest.NewRequest("POST", "https://nas.local/api/archive/reorg", strings.NewReader(string(staleBody)))
+	staleReq.Header.Set("Origin", "https://nas.local")
+	staleReq.Header.Set("X-Requested-With", "XMLHttpRequest")
+	staleReq.Header.Set("Content-Type", "application/json")
+	loginReq := httptest.NewRequest("POST", "https://nas.local/api/auth/login", strings.NewReader(`{"password":"StrongPassword123!"}`))
+	loginReq.Header.Set("Origin", "https://nas.local")
+	loginReq.Header.Set("X-Requested-With", "XMLHttpRequest")
+	loginReq.Header.Set("Content-Type", "application/json")
+	lw := httptest.NewRecorder()
+	srv.ServeHTTP(lw, loginReq)
+	for _, c := range lw.Result().Cookies() {
+		staleReq.AddCookie(c)
+	}
+	sw := httptest.NewRecorder()
+	srv.ServeHTTP(sw, staleReq)
+	if sw.Code != 409 {
+		t.Fatalf("expected 409 on stale plan_hash, got %d %s", sw.Code, sw.Body.String())
+	}
+	stillSettings := req("GET", "/api/settings", "", true)
+	stillRoutingJSON, _ := json.Marshal(stillSettings["routing"])
+	if string(beforeRoutingJSON) != string(stillRoutingJSON) {
+		t.Fatal("stale plan_hash must not apply draft routing")
+	}
+
+	// 携带匹配的 plan_hash + apply_draft: true 执行，应保存规则并移动文件
+	execBody, _ := json.Marshal(M{
+		"dry_run":       false,
+		"source_id":     0,
+		"plan_hash":     planHash,
+		"apply_draft":   true,
+		"draft_routing": draftRouting,
+	})
+	execRes := req("POST", "/api/archive/reorg", string(execBody), true)
+	if execRes["renamed"] != float64(1) {
+		t.Fatalf("expected 1 renamed on execute, got %+v", execRes)
+	}
+	afterTask, _ := srv.db.Task(1)
+	if !strings.HasPrefix(filepath.Clean(afterTask.FinalPath), filepath.Clean(shareB)) || !strings.Contains(afterTask.FinalPath, "预览分类") {
+		t.Fatalf("task not moved to draft destination: %s", afterTask.FinalPath)
+	}
+	finalSettings := req("GET", "/api/settings", "", true)
+	finalRoutingJSON, _ := json.Marshal(finalSettings["routing"])
+	if !strings.Contains(string(finalRoutingJSON), "草稿规则") {
+		t.Fatalf("draft routing was not persisted on apply_draft=true: %s", finalRoutingJSON)
+	}
+}
+
+func TestAuthStatusPlatformMetadata(t *testing.T) {
+	srv, _, _, _ := newFullTestServer(t)
+	req := authedClient(t, srv)
+	st := req("GET", "/api/auth/status", "", true)
+	for _, key := range []string{"platform", "edition", "gateway_active", "tls_enabled"} {
+		if _, ok := st[key]; !ok {
+			t.Fatalf("GET /api/auth/status missing %s: %+v", key, st)
+		}
+	}
+	if st["platform"] != "linux" {
+		t.Fatalf("expected default platform linux, got %+v", st["platform"])
+	}
+	if st["edition"] != "standard" && st["edition"] != "lite" {
+		t.Fatalf("unexpected edition: %+v", st["edition"])
+	}
+}
+
+func TestPhase3PartialQuickLinksBatchReceiptAndInitialScan(t *testing.T) {
+	srv, _, shareA, _ := newFullTestServer(t)
+	req := authedClient(t, srv)
+	req("POST", "/api/telegram/dialogs/refresh", "", true)
+
+	// 1. 混合有效链接 + 无效链接（allow_partial: true）应返回部分成功结果
+	mixed := req("POST", "/api/quick-download", `{"links":"https://t.me/demo_channel/1 not-a-link https://t.me/demo_channel/999","allow_partial":true}`, true)
+	if mixed["enqueued"] != float64(1) || mixed["failed_count"] != float64(2) {
+		t.Fatalf("unexpected partial quick-download result: %+v", mixed)
+	}
+	if len(mixed["results"].([]any)) != 3 {
+		t.Fatalf("expected 3 entry results, got %+v", mixed["results"])
+	}
+
+	// 2. 批量队列操作返回 succeeded_ids 与 failed
+	batchRes := req("POST", "/api/tasks/batch", `{"ids":[1,9999],"action":"pause","immediate":true}`, true)
+	if batchRes["affected"] != float64(1) {
+		t.Fatalf("expected 1 affected, got %+v", batchRes)
+	}
+	if len(batchRes["succeeded_ids"].([]any)) != 1 || len(batchRes["failed"].([]any)) != 1 {
+		t.Fatalf("expected succeeded_ids and failed arrays: %+v", batchRes)
+	}
+
+	// 3. 新建订阅指定 initial_sync_mode: recent_n 应自动创建扫描任务
+	srcBody, _ := json.Marshal(M{
+		"peer_key":          "channel:1",
+		"media_mode":        "flat",
+		"target_dir":        shareA,
+		"initial_sync_mode": "recent_n",
+		"initial_recent":    2,
+	})
+	created := req("POST", "/api/sources", string(srcBody), true)
+	if created["initial_scan_id"] == nil || created["initial_scan_id"].(float64) < 1 {
+		t.Fatalf("expected initial_scan_id when initial_sync_mode=recent_n: %+v", created)
+	}
+
+	// 4. 历史扫描预览返回 from_id 与 upper_bound_msg_id，并可直接透传给正式扫描
+	prev := req("POST", "/api/scans/preview", `{"source_id":1,"mode":"recent_n","recent":2}`, true)
+	fromID := int64(prev["from_id"].(float64))
+	upperID := int64(prev["upper_bound_msg_id"].(float64))
+	if fromID < 1 || upperID < fromID {
+		t.Fatalf("invalid preview bounds: %+v", prev)
+	}
+	scanBody, _ := json.Marshal(M{
+		"source_id":           1,
+		"mode":                "recent_n",
+		"recent":              2,
+		"preview_from_id":     fromID,
+		"preview_upper_bound": upperID,
+	})
+	started := req("POST", "/api/scans", string(scanBody), true)
+	if int64(started["upper_bound_msg_id"].(float64)) != upperID {
+		t.Fatalf("expected reused upper bound %d, got %+v", upperID, started)
+	}
+}
+
+func TestPhase4PersistentMediaRefreshAndHealthComponents(t *testing.T) {
+	srv, _, shareA, _ := newFullTestServer(t)
+	req := authedClient(t, srv)
+	ctx := context.Background()
+
+	// 本地模拟媒体库刷新接收端：第一次返回 500，第二次返回 200
+	var hitCount int
+	mockMedia := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitCount++
+		if hitCount == 1 {
+			w.WriteHeader(500)
+			return
+		}
+		w.WriteHeader(200)
+	}))
+	defer mockMedia.Close()
+
+	// 配置媒体库刷新（batch_window_sec: 0 立即到期）
+	notifyCfg, _ := json.Marshal(M{
+		"config": M{
+			"enabled":               true,
+			"media_refresh_enabled": true,
+			"media_refresh_url":     mockMedia.URL,
+			"batch_window_sec":      0,
+			"events":                []string{"completed"},
+		},
+		"keep_secrets": false,
+	})
+	req("PUT", "/api/notifications", string(notifyCfg), true)
+
+	// 完成一个下载任务，应写入 media_refresh_jobs
+	req("POST", "/api/telegram/dialogs/refresh", "", true)
+	srcPayload, _ := json.Marshal(M{"peer_key": "channel:1", "media_mode": "flat", "target_dir": shareA})
+	req("POST", "/api/sources", string(srcPayload), true)
+	req("POST", "/api/scans", `{"source_id":1,"mode":"msg_id_range","from_id":1,"to_id":1}`, true)
+	if err := srv.scanner.Step(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.dl.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 第一次执行回调遇到 500 -> 任务应保持 pending 并记录错误
+	srv.processDueMediaRefresh(ctx)
+	t1, _ := srv.db.Task(1)
+	if t1.MediaRefreshState != "pending" || t1.MediaRefreshError == "" {
+		t.Fatalf("expected pending state with retry error after 500: %+v", t1)
+	}
+
+	// 通过手动重发将任务刷新置为立即可执行，第二次回调返回 200 -> 变为 sent
+	req("POST", "/api/tasks/1/refresh-media", "", true)
+	srv.processDueMediaRefresh(ctx)
+	t1, _ = srv.db.Task(1)
+	if t1.MediaRefreshState != "sent" || t1.MediaRefreshedAt == nil {
+		t.Fatalf("expected sent state after successful callback: %+v", t1)
+	}
+
+	// 检查 /api/health 与 /api/dashboard 的五维健康与引导状态
+	health := req("GET", "/api/health", "", true)
+	comps, ok := health["components"].(M)
+	if !ok {
+		t.Fatalf("missing components in /api/health: %+v", health)
+	}
+	for _, k := range []string{"engine", "proxy", "telegram", "storage", "queue"} {
+		if _, exists := comps[k]; !exists {
+			t.Fatalf("missing health component %s: %+v", k, comps)
+		}
+	}
+	dash := req("GET", "/api/dashboard", "", true)
+	if _, ok := dash["onboarding"].(M); !ok {
+		t.Fatalf("missing onboarding in /api/dashboard: %+v", dash)
+	}
+}

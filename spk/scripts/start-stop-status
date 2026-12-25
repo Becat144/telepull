@@ -35,6 +35,8 @@ running() {
 load_service_env() {
     SERVICE_PORT="18880"
     EXTRA_SHARE_PATHS=""
+    LISTEN_ADDR=""
+    TLS_AUTO_SELF_SIGNED=""
     local envfile="$state/service.env" line key val
     [[ -f $envfile && ! -L $envfile ]] || return 0
     while IFS= read -r line || [[ -n $line ]]; do
@@ -52,6 +54,12 @@ load_service_env() {
                 ;;
             EXTRA_SHARE_PATHS)
                 EXTRA_SHARE_PATHS="$val"
+                ;;
+            LISTEN_ADDR)
+                LISTEN_ADDR="$val"
+                ;;
+            TLS_AUTO_SELF_SIGNED)
+                [[ $val == "true" || $val == "false" || $val == "1" || $val == "0" ]] && TLS_AUTO_SELF_SIGNED="$val"
                 ;;
         esac
     done < "$envfile"
@@ -113,11 +121,19 @@ discover_shares() {
 }
 
 health_ok() {
-    local url="http://127.0.0.1:$1/api/health"
+    local scheme="http"
+    local -a curl_opts=(--noproxy '*' -fs --max-time 1)
+    local -a wget_opts=(--no-proxy -q -T 1 -O /dev/null)
+    if [[ ${TLS_AUTO_SELF_SIGNED:-} == "true" || ${TLS_AUTO_SELF_SIGNED:-} == "1" ]]; then
+        scheme="https"
+        curl_opts+=(-k)
+        wget_opts+=(--no-check-certificate)
+    fi
+    local url="${scheme}://127.0.0.1:$1/api/health"
     if command -v curl >/dev/null 2>&1; then
-        curl --noproxy '*' -fs --max-time 1 "$url" >/dev/null 2>&1
+        curl "${curl_opts[@]}" "$url" >/dev/null 2>&1
     elif command -v wget >/dev/null 2>&1; then
-        wget --no-proxy -q -T 1 -O /dev/null "$url" >/dev/null 2>&1
+        wget "${wget_opts[@]}" "$url" >/dev/null 2>&1
     else
         return 0
     fi
@@ -167,9 +183,16 @@ start() {
     load_service_env
 
     export APP_ENV=production
+    export APP_PLATFORM=synology
     export SYNO_ACL_TOLERANT=1
     export TRIM_PKGVAR="$state"
     export TDL_BIN="$tdl_bin"
+    if [[ -n ${LISTEN_ADDR:-} ]]; then
+        export LISTEN_ADDR
+    fi
+    if [[ -n ${TLS_AUTO_SELF_SIGNED:-} ]]; then
+        export TLS_AUTO_SELF_SIGNED
+    fi
     if [[ -z ${SING_BOX_BIN:-} && -x "$sing_box_bin" ]]; then
         export SING_BOX_BIN="${SYNOPKG_PKGDEST:-$pkgdest}/bin/sing-box"
     fi

@@ -1,5 +1,14 @@
 export interface Page<T> { items: T[]; total: number }
-export interface Auth { authenticated: boolean; setup_required: boolean; setup_allowed: boolean; transport_secure: boolean }
+export interface Auth {
+  authenticated: boolean
+  setup_required: boolean
+  setup_allowed: boolean
+  transport_secure: boolean
+  platform?: 'fnos' | 'synology' | 'linux'
+  edition?: 'standard' | 'lite'
+  gateway_active?: boolean
+  tls_enabled?: boolean
+}
 export interface TelegramProfile {
   display_name: string; username: string; is_premium: boolean
   premium_source: 'auto' | 'manual' | 'unknown'; primary_dc: number; dc_region: string; last_rpc_at: number
@@ -233,6 +242,7 @@ export interface ReorgRuleStat {
   refreshed: number
   unchanged: number
   skipped: number
+  conflicts?: number
 }
 export interface ReorgItemRecord {
   task_id: number
@@ -240,7 +250,7 @@ export interface ReorgItemRecord {
   source_title?: string
   msg_id: number
   file_name?: string
-  status: 'renamed' | 'refreshed' | 'unchanged' | 'skipped'
+  status: 'renamed' | 'refreshed' | 'unchanged' | 'skipped' | 'conflict'
   rule_name?: string
   matched_tags?: string[]
   effective_tags?: string[]
@@ -258,7 +268,9 @@ export interface ReorgSummary {
   refreshed: number
   unchanged: number
   skipped: number
+  conflicts?: number
   dry_run: boolean
+  plan_hash?: string
   truncated?: boolean
   rule_stats?: ReorgRuleStat[]
   items?: ReorgItemRecord[]
@@ -280,6 +292,7 @@ export interface Source extends Dialog {
 }
 export interface Preview {
   scanned: number; matched: number; bytes: number; skipped: Record<string, number>; upper_bound_msg_id: number
+  from_id?: number; sampled?: boolean
 }
 export interface Scan {
   id: number; source_id: number; mode: string; status: string; scanned_count: number; matched_count: number
@@ -290,17 +303,41 @@ export interface Progress {
   task_id: number; status: string; downloaded_bytes: number; file_size: number; speed_bps: number; eta_sec: number
 }
 export interface Task extends Partial<Progress> {
+  destination?: { path?: string; provider?: string; account?: string; issue?: string }
+  duration_sec?: number; width?: number; height?: number; mime_type?: string
   id: number; source_id: number; peer_key: string; msg_id: number; status: string; file_name: string; caption: string
   file_size: number; downloaded_bytes: number; final_path: string; pause_reason: string; error_code: string
   error_msg: string; retry_count: number; stall_retry_count?: number; priority?: number
-  redownload_strategy?: string; matched_rule_name?: string; matched_tags_json?: string
+  redownload_strategy?: string; replaces_task_id?: number | null; superseded_by_task_id?: number | null
+  matched_rule_name?: string; matched_tags_json?: string
   resolved_target_dir?: string; resolved_media_mode?: string; resolved_category?: string
   created_at: number; completed_at: number | null; poster_generated: boolean; nfo_generated: boolean
+  asset_warning?: string; media_refresh_state?: 'none' | 'pending' | 'sent' | 'failed'
+  media_refresh_error?: string; media_refreshed_at?: number | null
 }
 export interface QuickLinkItem {
+  destination?: Task['destination']
   peer_key: string; channel_title: string; msg_id: number; grouped_id: number; part_index: number; part_total: number
   title: string; file_name: string; file_size: number; duration_sec: number; width: number; height: number
   tags: string[]; matched_category: string; resolved_target: string; resolved_mode: string; already_exists: boolean
+}
+export interface QuickLinkEntryResult {
+  raw_link: string
+  status: 'ready' | 'duplicate' | 'no_video' | 'no_access' | 'invalid'
+  error_code?: string
+  reason?: string
+  items?: QuickLinkItem[]
+}
+export interface OnboardingState {
+  proxy_ok: boolean
+  telegram_online: boolean
+  target_dir: string
+  target_writable: boolean
+  has_completed_task: boolean
+}
+export interface HealthComponent {
+  status: 'ok' | 'degraded' | 'down'
+  detail: string
 }
 export interface QuickTokenStatus {
   enabled: boolean; hint: string; updated_at?: number; plain_secret?: string
@@ -318,16 +355,20 @@ export interface Dashboard {
   engine_mode: string; engine_ready: boolean; tdl_version: string; ffmpeg_version: string; telegram: Telegram
   counts: Record<string, number>; speed_bps: number; flood_until: number
   volumes: { path: string; free: number; total: number; warning: boolean }[]
+  storage?: (Dashboard['volumes'][number] & { cloud: boolean; state: '' | 'unknown' | 'error' })[] | null
   recent: Task[]
   sources: Pick<Source, 'id' | 'title' | 'enabled' | 'auto_watch' | 'actual_poll_lag_sec' | 'last_polled_at'>[]
   source_titles?: Record<string, string>
+  onboarding?: OnboardingState
+  components?: Record<'engine' | 'proxy' | 'telegram' | 'storage' | 'queue', HealthComponent>
 }
 export interface FileRecord {
   id: number; peer_key: string; msg_id: number; file_size: number; final_path: string; created_at: number
   matched_rule_name?: string; resolved_category?: string; matched_tags_json?: string
 }
 export interface Log { id: number; level: string; category: string; message: string; detail_json: string; created_at: number }
-export interface Directory { path: string; parent: string; items: { name: string; path: string }[] }
+export interface DirectoryItem { name: string; path: string; authorized?: boolean; writable?: boolean }
+export interface Directory { path: string; parent: string; items: DirectoryItem[] }
 
 export function defaultRoutingConfig(global = false): RoutingConfig {
   return {

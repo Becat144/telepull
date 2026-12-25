@@ -61,7 +61,7 @@ func TestPoolsAndMigration(t *testing.T) {
 	}
 	var tables int
 	check(t, s.reader.Get(&tables, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"))
-	if tables != 10 {
+	if tables != 11 {
 		t.Fatal(tables)
 	}
 	check(t, s.Checkpoint())

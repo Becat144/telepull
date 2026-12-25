@@ -15,11 +15,41 @@ import (
 func env(t *testing.T) string {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "state")
-	for _, name := range []string{"APP_ENV", "TRIM_DATA_SHARE_PATHS", "TRIM_SERVICE_PORT", "TDL_BIN", "ENGINE_MODE", "TLS_CERT_FILE", "TLS_KEY_FILE", "TLS_AUTO_SELF_SIGNED", "SYNO_ACL_TOLERANT"} {
+	for _, name := range []string{"APP_ENV", "APP_PLATFORM", "LISTEN_ADDR", "TRIM_LISTEN_ADDR", "TRIM_GATEWAY_SOCKET", "TRIM_DATA_SHARE_PATHS", "TRIM_DATA_ACCESSIBLE_PATHS", "TRIM_SERVICE_PORT", "TDL_BIN", "ENGINE_MODE", "TLS_CERT_FILE", "TLS_KEY_FILE", "TLS_AUTO_SELF_SIGNED", "SYNO_ACL_TOLERANT"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("TRIM_PKGVAR", root)
 	return root
+}
+
+func TestLoadListenAddrAndPlatform(t *testing.T) {
+	env(t)
+	c := mustLoad(t)
+	if c.ListenAddr != "" || c.Platform != "linux" {
+		t.Fatalf("默认值不符: listen=%q platform=%q", c.ListenAddr, c.Platform)
+	}
+	t.Setenv("LISTEN_ADDR", "127.0.0.1")
+	t.Setenv("APP_PLATFORM", "fnos")
+	c = mustLoad(t)
+	if c.ListenAddr != "127.0.0.1" || c.Platform != "fnos" {
+		t.Fatalf("显式配置不符: listen=%q platform=%q", c.ListenAddr, c.Platform)
+	}
+	t.Setenv("LISTEN_ADDR", "localhost")
+	t.Setenv("APP_PLATFORM", "")
+	t.Setenv("SYNO_ACL_TOLERANT", "1")
+	c = mustLoad(t)
+	if c.ListenAddr != "localhost" || c.Platform != "synology" {
+		t.Fatalf("群晖推断不符: listen=%q platform=%q", c.ListenAddr, c.Platform)
+	}
+	t.Setenv("LISTEN_ADDR", "not-an-ip")
+	if _, err := Load(); err == nil {
+		t.Fatal("应拒绝无效 LISTEN_ADDR")
+	}
+	t.Setenv("LISTEN_ADDR", "")
+	t.Setenv("APP_PLATFORM", "windows-unknown")
+	if _, err := Load(); err == nil {
+		t.Fatal("应拒绝无效 APP_PLATFORM")
+	}
 }
 
 func TestLoadTLS(t *testing.T) {
@@ -371,5 +401,52 @@ func TestSynoACLTolerant(t *testing.T) {
 	init, err := c.ConsumeInit(false)
 	if err != nil || init == nil || init.AdminPassword != "syno-acl-password" {
 		t.Fatalf("群晖 ACL 模式下应允许读取当前用户所有的私有文件: %v", err)
+	}
+}
+
+func TestAccessibleRootsDefaultTargetAndSharedPerm(t *testing.T) {
+	env(t)
+	defaultShare := t.TempDir()
+	authorizedDir := t.TempDir()
+	t.Setenv("TRIM_DATA_SHARE_PATHS", strings.Join([]string{defaultShare, authorizedDir}, string(os.PathListSeparator)))
+	t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", authorizedDir)
+
+	c := mustLoad(t)
+	if c.DefaultTarget != authorizedDir {
+		t.Fatalf("应优先选用已授权文件夹作为默认目标目录，实际=%q 期望=%q", c.DefaultTarget, authorizedDir)
+	}
+	if !slices.Equal(c.AccessibleRoots, []string{authorizedDir}) {
+		t.Fatalf("AccessibleRoots 不符: %v", c.AccessibleRoots)
+	}
+	if len(c.AllowedRoots) != 2 || c.AllowedRoots[0] != defaultShare || c.AllowedRoots[1] != authorizedDir {
+		t.Fatalf("AllowedRoots 去重或顺序异常: %v", c.AllowedRoots)
+	}
+
+	nested := filepath.Join(authorizedDir, "频道A", "Season 2026")
+	if err := EnsureSharedDir(nested, authorizedDir); err != nil {
+		t.Fatalf("EnsureSharedDir 失败: %v", err)
+	}
+	video := filepath.Join(nested, "ep01.mp4")
+	if err := os.WriteFile(video, []byte("demo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSharedFile(video); err != nil {
+		t.Fatalf("EnsureSharedFile 失败: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		dirInfo, err := os.Stat(nested)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dirInfo.Mode().Perm()&0755 != 0755 {
+			t.Fatalf("共享子目录权限应至少为 0755，实际 %o", dirInfo.Mode().Perm())
+		}
+		fileInfo, err := os.Stat(video)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fileInfo.Mode().Perm()&0644 != 0644 {
+			t.Fatalf("共享媒体文件权限应至少为 0644，实际 %o", fileInfo.Mode().Perm())
+		}
 	}
 }

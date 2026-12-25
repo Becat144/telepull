@@ -3,6 +3,7 @@ package downloader
 
 import (
 	"context"
+ "database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/drive"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/media"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/ruleengine"
@@ -20,6 +22,7 @@ import (
 )
 
 type Downloader struct {
+	Drive                      *drive.Service
 	DB                         *store.Store
 	Sessions                   *engine.Sessions
 	Roots                      []string
@@ -134,21 +137,21 @@ func manifests(items []engine.DownloadItem) []manifest {
 	return out
 }
 
-func (d *Downloader) selectItems(ctx context.Context) ([]engine.DownloadItem, error) {
+func (d *Downloader) selectItems(ctx context.Context, cfg drive.Config) ([]engine.DownloadItem, string, error) {
 	if d.Limit < 1 || d.Threads < 1 || d.CheckInterval <= 0 {
-		return nil, errors.New("下载参数无效")
+		return nil, "", errors.New("下载参数无效")
 	}
 	if e := os.MkdirAll(d.tmp, 0700); e != nil {
-		return nil, e
+		return nil, "", e
 	}
 	source, e := d.volume(d.tmp)
 	if e != nil {
-		return nil, e
+		return nil, "", e
 	}
 	limit := max(d.Limit*2, 4)
 	tasks, e := d.DB.Tasks("pending", limit*4)
 	if e != nil {
-		return nil, e
+		return nil, "", e
 	}
 	required := map[uint64]uint64{}
 	seen := map[int64]string{}
@@ -156,7 +159,7 @@ func (d *Downloader) selectItems(ctx context.Context) ([]engine.DownloadItem, er
 	for _, a := range tasks {
 		_, raw, e := engine.ParsePeerKey(a.PeerKey)
 		if e != nil {
-			return nil, e
+			return nil, "", e
 		}
 		if seen[raw] != "" && seen[raw] != a.PeerKey {
 			continue
@@ -164,9 +167,17 @@ func (d *Downloader) selectItems(ctx context.Context) ([]engine.DownloadItem, er
 		if n := len(items); n > 0 && (n == limit || items[0].Task.AccountID != a.AccountID || (d.LargeFileBytes > 0 && a.FileSize >= d.LargeFileBytes) || (float64(required[source.ID])+float64(a.FileSize))/d.rate > 600) {
 			break
 		}
+		dest, e := d.destination(cfg,a)
+		if e!=nil{return nil,"",e}
+		if dest != "" && d.Sessions.UserID() == a.AccountID {
+			if len(items) == 0 {
+				return []engine.DownloadItem{{Task:a}},dest,nil
+			}
+			break
+		}
 		s, e := d.DB.Source(a.SourceID)
 		if e != nil {
-			return nil, e
+			return nil, "", e
 		}
 		v, e := d.taskTarget(ctx, a, s)
 		reason := ""
@@ -181,7 +192,7 @@ func (d *Downloader) selectItems(ctx context.Context) ([]engine.DownloadItem, er
 		}
 		if reason != "" {
 			if e = d.DB.Write(ctx, func(tx *store.Tx) error { return tx.Pause(a.Fence(), reason) }); e != nil {
-				return nil, e
+				return nil, "", e
 			}
 			continue
 		}
@@ -198,14 +209,20 @@ func (d *Downloader) selectItems(ctx context.Context) ([]engine.DownloadItem, er
 			break
 		}
 	}
-	return items, nil
+	return items,"", nil
 }
 
 func (d *Downloader) claim(ctx context.Context) (engine.DownloadBatchRequest, error) {
+	cfg,err:=d.driveConfig()
+ if err!=nil{return engine.DownloadBatchRequest{},err}
+ r,_,err:=d.claimFor(ctx,cfg)
+ return r,err
+}
+func (d *Downloader) claimFor(ctx context.Context, cfg drive.Config) (engine.DownloadBatchRequest, string,error) {
 	r := engine.DownloadBatchRequest{Limit: d.Limit, Threads: d.Threads}
-	items, e := d.selectItems(ctx)
+	items,dest,e := d.selectItems(ctx, cfg)
 	if e != nil || len(items) == 0 {
-		return r, e
+		return r,"",e
 	}
 	b := store.Batch{Namespace: d.Sessions.DownloadNamespace(), Status: "running"}
 	docs := manifests(items)
@@ -224,6 +241,17 @@ func (d *Downloader) claim(ctx context.Context) (engine.DownloadBatchRequest, er
 			if e != nil {
 				return e
 			}
+			// 领取和保存目标使用同一事务，重试不能覆盖已有绑定。
+			if dest!="" {
+				key:=drive.BindingKey(a.ID)
+				bound,err:=tx.Setting(key)
+				switch {
+				case errors.Is(err,sql.ErrNoRows):
+					if err=tx.SaveSetting(store.Setting{Key:key,Value:dest});err!=nil{return err}
+				case err!=nil:return err
+				case bound.Value!=dest:return store.ErrStale
+				}
+			}
 			items[i] = engine.DownloadItem{Task: a, Path: tempPath(r.Dir, a)}
 			ids = append(ids, a.ID)
 		}
@@ -237,7 +265,7 @@ func (d *Downloader) claim(ctx context.Context) (engine.DownloadBatchRequest, er
 		return tx.SaveBatch(&b)
 	})
 	if e != nil {
-		return r, e
+		return r,"",e
 	}
 	r.Items = items
 	if e = os.Mkdir(r.Dir, 0700); e == nil {
@@ -253,9 +281,9 @@ func (d *Downloader) claim(ctx context.Context) (engine.DownloadBatchRequest, er
 		}
 	}
 	if e != nil {
-		return r, errors.Join(e, d.interruptClaim(context.WithoutCancel(ctx), r, e))
+		return r,"",errors.Join(e, d.interruptClaim(context.WithoutCancel(ctx), r, e))
 	}
-	return r, nil
+	return r,dest,nil
 }
 
 func (d *Downloader) interruptClaim(ctx context.Context, r engine.DownloadBatchRequest, cause error) error {

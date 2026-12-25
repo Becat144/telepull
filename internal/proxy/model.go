@@ -202,30 +202,40 @@ func (n Node) Summary() NodeSummary {
 	}
 }
 
+// SubscriptionUserInfo 保存标准 Subscription-Userinfo 响应头解析出的流量与到期信息。
+type SubscriptionUserInfo struct {
+	Upload   int64 `json:"upload"`
+	Download int64 `json:"download"`
+	Total    int64 `json:"total"`
+	Expire   int64 `json:"expire,omitempty"`
+}
+
 // Subscription 保存订阅配置（完整 URL 仅在加密持久化结构中保存）。
 type Subscription struct {
-	ID                 string `json:"id"`
-	Name               string `json:"name"`
-	URL                string `json:"url"`
-	Enabled            bool   `json:"enabled"`
-	FetchMode          string `json:"fetch_mode"`
-	UpdateIntervalHour int    `json:"update_interval_hour"`
-	LastAttemptAt      int64  `json:"last_attempt_at"`
-	LastSuccessAt      int64  `json:"last_success_at"`
-	LastErrorCode      string `json:"last_error_code,omitempty"`
+	ID                 string                `json:"id"`
+	Name               string                `json:"name"`
+	URL                string                `json:"url"`
+	Enabled            bool                  `json:"enabled"`
+	FetchMode          string                `json:"fetch_mode"`
+	UpdateIntervalHour int                   `json:"update_interval_hour"`
+	LastAttemptAt      int64                 `json:"last_attempt_at"`
+	LastSuccessAt      int64                 `json:"last_success_at"`
+	LastErrorCode      string                `json:"last_error_code,omitempty"`
+	UserInfo           *SubscriptionUserInfo `json:"user_info,omitempty"`
 }
 
 // SubscriptionSummary 是可安全返回给前端的脱敏订阅摘要，不包含完整 URL。
 type SubscriptionSummary struct {
-	ID                 string `json:"id"`
-	Name               string `json:"name"`
-	Host               string `json:"host"`
-	Enabled            bool   `json:"enabled"`
-	FetchMode          string `json:"fetch_mode"`
-	UpdateIntervalHour int    `json:"update_interval_hour"`
-	LastAttemptAt      int64  `json:"last_attempt_at"`
-	LastSuccessAt      int64  `json:"last_success_at"`
-	LastErrorCode      string `json:"last_error_code,omitempty"`
+	ID                 string                `json:"id"`
+	Name               string                `json:"name"`
+	Host               string                `json:"host"`
+	Enabled            bool                  `json:"enabled"`
+	FetchMode          string                `json:"fetch_mode"`
+	UpdateIntervalHour int                   `json:"update_interval_hour"`
+	LastAttemptAt      int64                 `json:"last_attempt_at"`
+	LastSuccessAt      int64                 `json:"last_success_at"`
+	LastErrorCode      string                `json:"last_error_code,omitempty"`
+	UserInfo           *SubscriptionUserInfo `json:"user_info,omitempty"`
 }
 
 // ImportResult 表示节点导入或订阅解析结果。
@@ -268,6 +278,7 @@ type Status struct {
 	ActiveLeases      int64  `json:"active_leases"`
 	RetiringInstances int    `json:"retiring_instances"`
 	RestartCount      int    `json:"restart_count"`
+	MemoryBytes       int64  `json:"memory_bytes,omitempty"`
 	LastErrorCode     string `json:"last_error_code,omitempty"`
 	LastErrorMessage  string `json:"last_error_message,omitempty"`
 	StartedAt         int64  `json:"started_at,omitempty"`

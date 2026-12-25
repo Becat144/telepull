@@ -42,6 +42,7 @@ type ManagerConfig struct {
 	BackoffSchedule    []time.Duration
 	Resolver           Resolver // 可选：启动时校验并锁定节点解析后的公网 IP
 	DisablePublicCheck bool     // 默认 false；仅本地 mock 节点测试使用
+	OnStateChange      func(prev, next State)
 
 	// 内部测试可替换的运行时钩子：
 	runner     processRunner
@@ -79,6 +80,25 @@ type Manager struct {
 	nextRetryAt int64
 
 	wg sync.WaitGroup
+}
+
+// SetOnStateChange 注册代理状态迁移回调（在释放 m.mu 后非阻塞调用）。
+func (m *Manager) SetOnStateChange(fn func(prev, next State)) {
+	m.mu.Lock()
+	m.cfg.OnStateChange = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) notifyState(prev, next State) {
+	if prev == next {
+		return
+	}
+	m.mu.RLock()
+	fn := m.cfg.OnStateChange
+	m.mu.RUnlock()
+	if fn != nil {
+		fn(prev, next)
+	}
 }
 
 // NewManager 创建代理生命周期管理器。
@@ -200,6 +220,7 @@ func (m *Manager) Start(ctx context.Context) error {
 		inst.clearEndpoint()
 		return newError(CodeProxyUnavailable, "代理管理器已关闭")
 	}
+	prevRunning := m.state
 	m.active = inst
 	m.state = StateRunning
 	m.lastErrCode = ""
@@ -207,6 +228,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.nextRetryAt = 0
 	m.mu.Unlock()
 
+	m.notifyState(prevRunning, StateRunning)
 	m.watchInstance(inst)
 	return nil
 }
@@ -332,6 +354,7 @@ func (m *Manager) Apply(ctx context.Context, profile Profile, catalog Catalog, p
 
 	// 原子切换当前活动实例，退休旧实例等待 Lease 释放。
 	m.mu.Lock()
+	prevApply := m.state
 	m.stopRetryTimerLocked()
 	m.profile = profile
 	m.catalog = catalog
@@ -347,6 +370,7 @@ func (m *Manager) Apply(ctx context.Context, profile Profile, catalog Catalog, p
 	}
 	m.mu.Unlock()
 
+	m.notifyState(prevApply, StateRunning)
 	m.watchInstance(cand)
 	return nil
 }
@@ -419,6 +443,9 @@ func (m *Manager) Status() Status {
 		st.ActiveLeases = m.active.leases.Load()
 		st.ActiveNodeName = m.active.nodeName
 		st.StartedAt = m.active.startedAt
+		if m.state == StateRunning && m.active.proc != nil {
+			st.MemoryBytes = readProcessRSSBytes(m.active.proc.PID())
+		}
 	} else if n, ok := m.catalog.FindNode(m.profile.ActiveNodeID); ok {
 		st.ActiveNodeName = n.Name
 	}
@@ -470,6 +497,7 @@ func (m *Manager) Retry(ctx context.Context) error {
 	}
 
 	m.mu.Lock()
+	prevRetry := m.state
 	m.active = inst
 	m.state = StateRunning
 	m.lastErrCode = ""
@@ -479,6 +507,7 @@ func (m *Manager) Retry(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 
+	m.notifyState(prevRetry, StateRunning)
 	m.watchInstance(inst)
 	return nil
 }
@@ -797,6 +826,7 @@ func (m *Manager) attemptRestart() {
 		inst.clearEndpoint()
 		return
 	}
+	prevRestart := m.state
 	m.active = inst
 	m.state = StateRunning
 	m.lastErrCode = ""
@@ -804,6 +834,7 @@ func (m *Manager) attemptRestart() {
 	m.nextRetryAt = 0
 	m.mu.Unlock()
 
+	m.notifyState(prevRestart, StateRunning)
 	m.watchInstance(inst)
 }
 

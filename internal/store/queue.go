@@ -39,6 +39,8 @@ func (r queries) TaskPage(status string, sourceID int64, limit, offset int) ([]T
 	return r.TaskPageFiltered("", status, sourceID, "", limit, offset)
 }
 
+const DriveBindingPrefix = "drive_binding:"
+
 func (r queries) TaskPageFiltered(scope, status string, sourceID int64, search string, limit, offset int) ([]Task, int, error) {
 	where := " WHERE 1=1"
 	var args []any
@@ -68,7 +70,11 @@ func (r queries) TaskPageFiltered(scope, status string, sourceID int64, search s
 	} else if scope == "history" {
 		order = " ORDER BY coalesce(completed_at,created_at) DESC, id DESC"
 	}
-	items, err := list[Task](r, "SELECT * FROM download_tasks"+where+order+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
+	const columns = `SELECT download_tasks.*,
+		coalesce((SELECT target_dir FROM sources WHERE id=download_tasks.source_id),'') AS source_target_dir,
+		(SELECT value FROM app_settings WHERE key='` + DriveBindingPrefix + `'||download_tasks.id) AS bound_drive_id
+		FROM download_tasks`
+	items, err := list[Task](r, columns+where+order+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	return items, total, err
 }
 

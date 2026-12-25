@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Activity, ArrowRight, Globe } from 'lucide-vue-next'
+import { Activity, ArrowRight, ChevronDown, Globe } from 'lucide-vue-next'
 import { dashboard, refresh, run } from './api'
 import type { ProxyStatus, SpeedTest } from './models'
 import ProxySpeedResult from './ProxySpeedResult.vue'
@@ -170,18 +170,29 @@ async function testConnection() {
           <input v-model="port" type="number" min="1" max="65535" placeholder="7890" required @input="markDirty">
         </label>
       </div>
-      <div class="grid2">
-        <label>用户名
-          <input v-model.trim="username" autocomplete="off" spellcheck="false" :placeholder="keepAuth && hasSavedAuth ? '已保存（留空保持不变）' : '可选'" @input="markDirty">
-        </label>
-        <label>代理密码
-          <input v-model="password" type="password" autocomplete="new-password" :placeholder="keepAuth && hasSavedAuth ? '已保存（留空保持不变）' : '可选'" @input="markDirty">
-        </label>
-      </div>
-      <label v-if="hasSavedAuth && !username" class="check">
-        <input v-model="keepAuth" type="checkbox" @change="markDirty">
-        保留已保存的认证信息（取消勾选并留空可清除）
-      </label>
+      <details class="disclosure-inline" :open="hasSavedAuth || Boolean(username || password)">
+        <summary>
+          <span>身份认证（可选，代理需要账号密码时填写）</span>
+          <span class="summary-meta">
+            <span>{{ hasSavedAuth ? '已配置认证' : (username ? '待保存认证' : '免认证') }}</span>
+            <ChevronDown class="disclosure-chevron" />
+          </span>
+        </summary>
+        <div class="stack">
+          <div class="grid2">
+            <label>用户名
+              <input v-model.trim="username" autocomplete="off" spellcheck="false" :placeholder="keepAuth && hasSavedAuth ? '已保存（留空保持不变）' : '可选'" @input="markDirty">
+            </label>
+            <label>代理密码
+              <input v-model="password" type="password" autocomplete="new-password" :placeholder="keepAuth && hasSavedAuth ? '已保存（留空保持不变）' : '可选'" @input="markDirty">
+            </label>
+          </div>
+          <label v-if="hasSavedAuth && !username" class="check">
+            <input v-model="keepAuth" type="checkbox" @change="markDirty">
+            保留已保存的认证信息（取消勾选并留空可清除）
+          </label>
+        </div>
+      </details>
       <label class="check">
         <input v-model="trusted" type="checkbox" @change="savedNotice = ''">
         我确认此上游代理可信（位于本机或局域网）

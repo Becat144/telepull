@@ -132,6 +132,16 @@ func (a *Adapter) DownloadBatch(ctx context.Context, ns string, req engine.Downl
 	if err = a.checkDownloadPeersWithProxy(ctx, ns, rawProxy, req.Items); err != nil {
 		return result, err
 	}
+	if req.Stream != nil {
+		if len(req.Items) != 1 || req.Threads != 1 || req.Limit != 1 || req.CanContinue {
+			return result, errors.New("云端传输要求单任务单线程")
+		}
+		if err = a.stream(ctx, ns, rawProxy, req, args, progress); err != nil {
+			return result, err
+		}
+		result.CompletedTaskIDs = []int64{req.Items[0].Task.ID}
+		return result, nil
+	}
 	failed := map[string]bool{}
 	done := make(chan error, 1)
 	go func() { _, e := a.run(ctx, ns, rawProxy, &invocation{failed: failed}, args...); done <- e }()

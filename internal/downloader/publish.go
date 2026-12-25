@@ -140,7 +140,29 @@ func (d *Downloader) publish(ctx context.Context, a store.Task, path string) err
 	if e = guardDir(dir, targetRoot); e != nil {
 		return e
 	}
-	if e = os.MkdirAll(dir, 0750); e != nil {
+	// 大文件复制期间可能掉线，创建目录、写入暂存文件及发布前都复核挂载。
+	root, e := config.ValidateAllowedPath(targetRoot, d.Roots)
+	if e != nil {
+		return errors.Join(errUnavailable, e)
+	}
+	bound, e := d.DB.Setting("storage_volume:" + root)
+	if e != nil {
+		return errors.Join(errUnavailable, e)
+	}
+	checkMount := func() error {
+		identity, err := d.probeMount(root)
+		if err != nil {
+			return errors.Join(errUnavailable, err)
+		}
+		if (identity != "" || strings.HasPrefix(bound.Value, "mount:")) && bound.Value != "mount:"+identity {
+			return errUnavailable
+		}
+		return nil
+	}
+	if e = checkMount(); e != nil {
+		return e
+	}
+	if e = config.EnsureSharedDir(dir, root); e != nil {
 		return e
 	}
 	if e = guardDir(dir, targetRoot); e != nil {
@@ -171,12 +193,21 @@ func (d *Downloader) publish(ctx context.Context, a store.Task, path string) err
 		if cur.Fence() != a.Fence() || cur.Status != "moving" || cur.IntendedFinalPath != a.IntendedFinalPath {
 			return store.ErrStale
 		}
+		if e = checkMount(); e != nil {
+			return e
+		}
 		e = d.rename(path, a.IntendedFinalPath)
 		if errors.Is(e, syscall.EXDEV) && path != a.StagingPath {
+			if e = checkMount(); e != nil {
+				return e
+			}
 			if e = d.copyStage(a, path); e != nil {
 				return e
 			}
 			path = a.StagingPath
+			if e = checkMount(); e != nil {
+				return e
+			}
 			e = d.rename(path, a.IntendedFinalPath)
 		}
 		if errors.Is(e, os.ErrExist) {
@@ -188,12 +219,18 @@ func (d *Downloader) publish(ctx context.Context, a store.Task, path string) err
 			}
 			if a.RedownloadStrategy == "overwrite" && orig.ID > 0 && filepath.Clean(orig.FinalPath) == filepath.Clean(a.IntendedFinalPath) {
 				if path != a.StagingPath {
+					if e = checkMount(); e != nil {
+						return e
+					}
 					if e = d.copyStage(a, path); e != nil {
 						return e
 					}
 					path = a.StagingPath
 				}
 				if fi, stErr := os.Lstat(a.IntendedFinalPath); stErr == nil && fi.Mode().IsRegular() {
+					if e = checkMount(); e != nil {
+						return e
+					}
 					if e = os.Rename(path, a.IntendedFinalPath); e != nil {
 						return e
 					}
@@ -233,6 +270,7 @@ func guardDir(dir, root string) error {
 }
 
 func (d *Downloader) published(ctx context.Context, a store.Task, origin string) error {
+	_ = config.EnsureSharedFile(a.IntendedFinalPath)
 	dir := filepath.Dir(a.IntendedFinalPath)
 	if e := d.sync(dir, true); e != nil {
 		return e
@@ -255,12 +293,16 @@ func (d *Downloader) complete(ctx context.Context, a store.Task) error {
 		return e
 	}
 	v := d.Assets.GenerateAssets(ctx, a, s)
+	warnStr := ""
+	if v.Warning != nil {
+		warnStr = v.Warning.Error()
+	}
 	e = d.DB.Write(ctx, func(tx *store.Tx) error {
-		if e := tx.SetAssets(a.Fence(), v.NFO, v.Poster); e != nil {
+		if e := tx.SetAssetsWithWarning(a.Fence(), v.NFO, v.Poster, warnStr); e != nil {
 			return e
 		}
 		if v.Warning != nil {
-			return tx.Audit(store.AuditLog{Level: "warn", Category: "media", TaskID: &a.ID, Message: v.Warning.Error()})
+			return tx.Audit(store.AuditLog{Level: "warn", Category: "media", TaskID: &a.ID, Message: warnStr})
 		}
 		return nil
 	})
@@ -278,7 +320,7 @@ func (d *Downloader) complete(ctx context.Context, a store.Task) error {
 	}
 	if a.RedownloadStrategy == "overwrite" && a.ReplacesTaskID != nil {
 		if orig, err := d.DB.Task(*a.ReplacesTaskID); err == nil && orig.FinalPath != "" && filepath.Clean(orig.FinalPath) != filepath.Clean(a.FinalPath) {
-			_ = media.RemoveTaskFiles(orig, s, d.Roots)
+			_, _ = media.RemoveTaskFiles(orig, s, d.Roots)
 		}
 	}
 	d.publishSecondaryHardlinks(a, s)
@@ -343,7 +385,7 @@ func (d *Downloader) publishSecondaryHardlinks(a store.Task, s store.Source) {
 			continue
 		}
 		secDir := filepath.Dir(secPath)
-		if guardDir(secDir, targetDir) != nil || os.MkdirAll(secDir, 0750) != nil || guardDir(secDir, targetDir) != nil {
+		if guardDir(secDir, targetDir) != nil || config.EnsureSharedDir(secDir, targetDir) != nil || guardDir(secDir, targetDir) != nil {
 			continue
 		}
 		if err := os.Link(a.FinalPath, secPath); err == nil {

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/drive"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
@@ -136,9 +137,29 @@ func (d *Downloader) RecoverOnStartup(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
+	cfg, e := d.driveConfig()
+	if e != nil {
+		return e
+	}
 	var available []store.Task
 	blocked := map[int64]bool{}
 	for _, a := range tasks {
+		if a.Status == "completed" && drive.IsRemote(a.FinalPath) {
+			continue
+		}
+		var dest string
+		if a.DownloadVerifiedAt == nil {
+			dest,e=d.destination(cfg,a)
+			if e!=nil{return e}
+		}
+		if dest!="" {
+			if a.Status == "downloading" || a.Status == "paused" {
+				if e = d.reset(ctx, a); e != nil {
+					return e
+				}
+			}
+			continue
+		}
 		s, e := d.DB.Source(a.SourceID)
 		if e != nil {
 			return e

@@ -125,6 +125,16 @@ func (s *Server) loadSettings() error {
 			if s.settings.LargeFileMB < 0 {
 				s.settings.LargeFileMB = 300
 			}
+			if s.cfg.DefaultTarget != "" {
+				if s.settings.DefaultTarget == "" {
+					s.settings.DefaultTarget = s.cfg.DefaultTarget
+				} else if _, err := config.ValidateAllowedPath(s.settings.DefaultTarget, s.cfg.AllowedRoots); err != nil {
+					s.settings.DefaultTarget = s.cfg.DefaultTarget
+				} else if err := config.ProbeWritable(s.settings.DefaultTarget, s.cfg.AllowedRoots); err != nil &&
+					config.ProbeWritable(s.cfg.DefaultTarget, s.cfg.AllowedRoots) == nil {
+					s.settings.DefaultTarget = s.cfg.DefaultTarget
+				}
+			}
 		case "dual_session_enabled":
 			s.dual = row.Value == "true"
 		case "download_paused":
@@ -192,6 +202,54 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	respond(w, s.settings, nil)
 }
 
+func (s *Server) validateGlobalRouting(r *ruleengine.RoutingConfig) error {
+	norm := r.Normalize()
+	norm.RoutingMode = "custom_only"
+	if e := norm.Validate(); e != nil {
+		return e
+	}
+	for i := range norm.Rules {
+		if td := norm.Rules[i].Target.TargetDir; td != "" {
+			real, err := config.ValidateAllowedPath(td, s.cfg.AllowedRoots)
+			if err == nil {
+				err = config.ProbeWritable(real, s.cfg.AllowedRoots)
+			}
+			if err != nil {
+				return err
+			}
+			norm.Rules[i].Target.TargetDir = real
+		}
+	}
+	*r = norm
+	return nil
+}
+
+func (s *Server) applyGlobalRoutingLocked(ctx context.Context, routing ruleengine.RoutingConfig) error {
+	b, _ := json.Marshal(s.settings)
+	var v Settings
+	if e := json.Unmarshal(b, &v); e != nil {
+		return e
+	}
+	v.Routing = routing
+	b, e := json.Marshal(v)
+	if e != nil {
+		return e
+	}
+	if e := s.db.Write(ctx, func(tx *store.Tx) error { return tx.SaveSetting(store.Setting{Key: "web_settings", Value: string(b)}) }); e != nil {
+		return e
+	}
+	s.settings = v
+	s.poller.Stop()
+	s.configureSync()
+	if s.sessions != nil {
+		s.poller.Start(s.ctx)
+		s.reloadDL = true
+	} else {
+		s.dl = s.newDownloader()
+	}
+	return nil
+}
+
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -219,24 +277,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e)
 		return
 	}
-	v.Routing = v.Routing.Normalize()
-	v.Routing.RoutingMode = "custom_only"
-	if e := v.Routing.Validate(); e != nil {
+	if e := s.validateGlobalRouting(&v.Routing); e != nil {
 		fail(w, 400, e)
 		return
-	}
-	for i := range v.Routing.Rules {
-		if td := v.Routing.Rules[i].Target.TargetDir; td != "" {
-			real, err := config.ValidateAllowedPath(td, s.cfg.AllowedRoots)
-			if err == nil {
-				err = config.ProbeWritable(real, s.cfg.AllowedRoots)
-			}
-			if err != nil {
-				fail(w, 400, err)
-				return
-			}
-			v.Routing.Rules[i].Target.TargetDir = real
-		}
 	}
 	if v.DefaultTarget != "" {
 		p, e := config.ValidateAllowedPath(v.DefaultTarget, s.cfg.AllowedRoots)
@@ -281,6 +324,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	respond(w, v, nil)
 }
 
+type reorgSourceDraft struct {
+	Title          *string                   `json:"title"`
+	TargetDir      *string                   `json:"target_dir"`
+	MediaMode      *string                   `json:"media_mode"`
+	NamingTemplate *string                   `json:"naming_template"`
+	Routing        *ruleengine.RoutingConfig `json:"routing"`
+}
+
 func (s *Server) reorgArchive(w http.ResponseWriter, r *http.Request) {
 	if !s.reorgMu.TryLock() {
 		fail(w, 409, errors.New("已有归档整理任务正在进行，请稍候"))
@@ -288,8 +339,12 @@ func (s *Server) reorgArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.reorgMu.Unlock()
 	var req struct {
-		DryRun   bool  `json:"dry_run"`
-		SourceID int64 `json:"source_id"`
+		DryRun       bool                      `json:"dry_run"`
+		SourceID     int64                     `json:"source_id"`
+		PlanHash     string                    `json:"plan_hash"`
+		ApplyDraft   bool                      `json:"apply_draft"`
+		DraftRouting *ruleengine.RoutingConfig `json:"draft_routing"`
+		DraftSource  *reorgSourceDraft         `json:"draft_source"`
 	}
 	if r.ContentLength != 0 {
 		if e := decode(r, &req); e != nil {
@@ -301,18 +356,137 @@ func (s *Server) reorgArchive(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("来源编号无效"))
 		return
 	}
+	if req.DraftSource != nil && req.SourceID <= 0 {
+		fail(w, 400, errors.New("使用订阅草稿试算时必须指定有效的订阅编号"))
+		return
+	}
+
 	s.mu.RLock()
 	routing := s.effectiveGlobalRouting()
 	roots := append([]string{}, s.cfg.AllowedRoots...)
 	s.mu.RUnlock()
-	res, err := media.ReorgWithRouting(r.Context(), s.db, req.SourceID, routing, roots, req.DryRun, nil)
+
+	var validatedGlobal ruleengine.RoutingConfig
+	hasGlobalDraft := req.DraftRouting != nil
+	if hasGlobalDraft {
+		validatedGlobal = *req.DraftRouting
+		if err := s.validateGlobalRouting(&validatedGlobal); err != nil {
+			fail(w, 400, err)
+			return
+		}
+		routing = validatedGlobal
+	}
+
+	var draftSrc store.Source
+	var sourceOverride *media.SourceReorgOverride
+	hasSourceDraft := req.DraftSource != nil
+	if hasSourceDraft {
+		cur, err := s.db.Source(req.SourceID)
+		if err != nil || cur.Deleted {
+			fail(w, 404, errors.New("订阅源不存在"))
+			return
+		}
+		draftSrc = cur
+		if req.DraftSource.Title != nil {
+			draftSrc.Title = strings.TrimSpace(*req.DraftSource.Title)
+		}
+		if req.DraftSource.TargetDir != nil {
+			draftSrc.TargetDir = *req.DraftSource.TargetDir
+		}
+		if req.DraftSource.MediaMode != nil {
+			draftSrc.MediaMode = *req.DraftSource.MediaMode
+		}
+		if req.DraftSource.NamingTemplate != nil {
+			draftSrc.NamingTemplate = *req.DraftSource.NamingTemplate
+		}
+		if req.DraftSource.Routing != nil {
+			norm := req.DraftSource.Routing.Normalize()
+			b, err := json.Marshal(norm)
+			if err != nil {
+				fail(w, 400, errors.New("订阅路由规则序列化失败"))
+				return
+			}
+			draftSrc.RoutingRulesJSON = string(b)
+		}
+		if err := s.validateSource(&draftSrc); err != nil {
+			fail(w, 400, err)
+			return
+		}
+		sourceOverride = &media.SourceReorgOverride{
+			SourceID:         draftSrc.ID,
+			Title:            draftSrc.Title,
+			TargetDir:        draftSrc.TargetDir,
+			MediaMode:        draftSrc.MediaMode,
+			NamingTemplate:   draftSrc.NamingTemplate,
+			RoutingRulesJSON: draftSrc.RoutingRulesJSON,
+		}
+	}
+
+	opts := media.ReorgOptions{
+		SourceID:       req.SourceID,
+		GlobalRouting:  routing,
+		SourceOverride: sourceOverride,
+		AllowedRoots:   roots,
+		DryRun:         req.DryRun,
+	}
+	if req.DryRun {
+		res, err := media.ReorgWithOptions(r.Context(), s.db, opts)
+		if err != nil {
+			fail(w, 500, err)
+			return
+		}
+		respond(w, res, nil)
+		return
+	}
+
+	// 执行前先按当前磁盘与规则快照校验 plan_hash，防止草稿落库后再因过期中止。
+	if req.PlanHash != "" {
+		checkOpts := opts
+		checkOpts.DryRun = true
+		check, err := media.ReorgWithOptions(r.Context(), s.db, checkOpts)
+		if err != nil {
+			fail(w, 500, err)
+			return
+		}
+		if check.PlanHash != req.PlanHash {
+			failCode(w, 409, "plan_stale", media.ErrReorgPlanStale.Error())
+			return
+		}
+	}
+
+	if req.ApplyDraft {
+		if req.SourceID == 0 && hasGlobalDraft {
+			s.mu.Lock()
+			err := s.applyGlobalRoutingLocked(r.Context(), validatedGlobal)
+			s.mu.Unlock()
+			if err != nil {
+				fail(w, 500, err)
+				return
+			}
+		} else if req.SourceID > 0 && hasSourceDraft {
+			if err := s.db.Write(r.Context(), func(tx *store.Tx) error {
+				return tx.SaveSource(&draftSrc)
+			}); err != nil {
+				fail(w, 500, err)
+				return
+			}
+			s.poller.ReloadSources()
+		}
+	}
+
+	execOpts := opts
+	execOpts.DryRun = false
+	execOpts.ExpectedPlanHash = req.PlanHash
+	res, err := media.ReorgWithOptions(r.Context(), s.db, execOpts)
+	if errors.Is(err, media.ErrReorgPlanStale) {
+		failCode(w, 409, "plan_stale", err.Error())
+		return
+	}
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
-	if !req.DryRun {
-		s.recordReorgAudit(r.Context(), req.SourceID, res)
-	}
+	s.recordReorgAudit(r.Context(), req.SourceID, res)
 	respond(w, res, nil)
 }
 
@@ -390,12 +564,13 @@ func (s *Server) recordReorgAudit(ctx context.Context, sourceID int64, res media
 		"refreshed":  res.Refreshed,
 		"unchanged":  res.Unchanged,
 		"skipped":    res.Skipped,
+		"conflicts":  res.Conflicts,
 		"truncated":  res.Truncated,
 		"rule_stats": res.RuleStats,
 		"items":      res.Items,
 	})
-	msg := fmt.Sprintf("%s已下载文件整理完成：共扫描 %d 项，移动 %d 项，刷新 %d 项，跳过 %d 项",
-		scope, res.Total, res.Renamed, res.Refreshed, res.Skipped)
+	msg := fmt.Sprintf("%s已下载文件整理完成：共扫描 %d 项，移动 %d 项，刷新 %d 项，跳过 %d 项，冲突 %d 项",
+		scope, res.Total, res.Renamed, res.Refreshed, res.Skipped, res.Conflicts)
 	_ = s.db.Write(ctx, func(tx *store.Tx) error {
 		return tx.Audit(store.AuditLog{
 			Level:      "info",

@@ -366,9 +366,9 @@ func TestSpaceMonitorAndBudget(t *testing.T) {
 	var low atomic.Bool
 	f.Hooks.Space = func(p string) (Volume, error) {
 		if low.Load() {
-			return Volume{1, 1}, nil
+			return Volume{ID: 1, Free: 1}, nil
 		}
-		return Volume{1, 1 << 40}, nil
+		return Volume{ID: 1, Free: 1 << 40}, nil
 	}
 	f.m.DownloadHook = func(c context.Context, _ string, _ engine.DownloadBatchRequest, _ func(engine.TaskProgress)) (engine.DownloadBatchResult, error) {
 		low.Store(true)
@@ -390,9 +390,9 @@ func TestF14VolumeReplacementAndAutoResume(t *testing.T) {
 	var volume uint64 = 2
 	f.Hooks.Space = func(p string) (Volume, error) {
 		if p == f.tmp {
-			return Volume{1, 1 << 40}, nil
+			return Volume{ID: 1, Free: 1 << 40}, nil
 		}
-		return Volume{volume, 1 << 40}, nil
+		return Volume{ID: volume, Free: 1 << 40}, nil
 	}
 	r, e := f.claim(ctx)
 	must(t, e)
@@ -417,9 +417,9 @@ func TestF03SpaceRecheck(t *testing.T) {
 	var full atomic.Bool
 	f.Hooks.Space = func(p string) (Volume, error) {
 		if full.Load() {
-			return Volume{2, 1024}, nil
+			return Volume{ID: 2, Free: 1024}, nil
 		}
-		return Volume{1, 1 << 40}, nil
+		return Volume{ID: 1, Free: 1 << 40}, nil
 	}
 	f.Hooks.Publish = func(src, dst string) error { full.Store(true); return syscall.EXDEV }
 	f.Hooks.Copy = func(io.Writer, io.Reader) (int64, error) { t.Fatal("未先复查目标空间"); return 0, nil }

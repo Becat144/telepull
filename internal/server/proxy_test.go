@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
@@ -220,4 +223,73 @@ func TestBuiltinUnavailableRejectsDeleteAndSpeedtestAndBind(t *testing.T) {
 		t.Fatalf("expected available=false: %s", st)
 	}
 	_ = engine.ErrOffline
+}
+
+func TestProxyDiagSiteTestAndIPInfo(t *testing.T) {
+	f := newFixture(t, "development")
+	f.request("POST", "proxy/site-test", "", 401)
+	f.request("GET", "proxy/ip-info", "", 401)
+	f.setup()
+	f.request("POST", "proxy/site-test", "csrf", 403)
+
+	// 非白名单目标必须拒绝（防止 SSRF）
+	f.request("POST", "proxy/site-test", `{"target":"http://127.0.0.1:8080"}`, 400)
+	f.request("POST", "proxy/site-test", `{"target":"internal_nas"}`, 400)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/geo-fail":
+			w.WriteHeader(http.StatusBadGateway)
+		case "/geo-ok":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ip":"203.0.113.10","success":true,"country":"Japan","country_code":"JP","region":"Tokyo","city":"Tokyo","latitude":35.69,"longitude":139.69,"connection":{"asn":16509,"isp":"Amazon.com, Inc.","org":"Amazon.com, Inc."},"timezone":{"id":"Asia/Tokyo"}}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer ts.Close()
+
+	origFactory := testSiteHTTPClientFactory
+	origProviders := testIPInfoProviders
+	t.Cleanup(func() {
+		testSiteHTTPClientFactory = origFactory
+		testIPInfoProviders = origProviders
+	})
+
+	testSiteHTTPClientFactory = func(_ string, timeout time.Duration) *http.Client {
+		return &http.Client{Timeout: timeout}
+	}
+	// 覆盖白名单 URL 的请求仅用于验证端点与状态码逻辑
+	siteBody := f.request("POST", "proxy/site-test", `{"target":"telegram"}`, 200)
+	if !strings.Contains(siteBody, `"target":"telegram"`) || !strings.Contains(siteBody, `"checked_at":`) {
+		t.Fatalf("unexpected site-test response: %s", siteBody)
+	}
+
+	// 测试 GeoIP 回退、缓存与 refresh=1
+	calls := 0
+	geoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.10","success":true,"country":"Japan","country_code":"JP","region":"Tokyo","city":"Tokyo","latitude":35.69,"longitude":139.69,"connection":{"asn":16509,"isp":"Amazon.com, Inc.","org":"Amazon.com, Inc."},"timezone":{"id":"Asia/Tokyo"}}`))
+	}))
+	defer geoSrv.Close()
+	testIPInfoProviders = []string{ts.URL + "/geo-fail", geoSrv.URL}
+
+	ip1 := f.request("GET", "proxy/ip-info", "", 200)
+	if !strings.Contains(ip1, `"ip":"203.0.113.10"`) || !strings.Contains(ip1, `"asn":"AS16509"`) || !strings.Contains(ip1, `"country_code":"JP"`) {
+		t.Fatalf("unexpected ip-info response: %s", ip1)
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 upstream call, got %d", calls)
+	}
+	// 第二次请求应命中缓存
+	ip2 := f.request("GET", "proxy/ip-info", "", 200)
+	if !strings.Contains(ip2, `"cached":true`) || calls != 1 {
+		t.Fatalf("expected cached response without extra upstream call, got %s (calls=%d)", ip2, calls)
+	}
+	// refresh=1 绕过缓存
+	ip3 := f.request("GET", "proxy/ip-info?refresh=1", "", 200)
+	if strings.Contains(ip3, `"cached":true`) || calls != 2 {
+		t.Fatalf("expected fresh response with refresh=1, got %s (calls=%d)", ip3, calls)
+	}
 }

@@ -5,16 +5,51 @@ import { appUrl, auth, errorText, openSession, post, repeat, RequestError, trans
 
 const setup = computed(() => auth.value?.setup_required && auth.value.setup_allowed)
 const blocked = computed(() => auth.value?.setup_required && !auth.value.setup_allowed)
+const platform = computed(() => auth.value?.platform || 'fnos')
+const platformCopy = computed(() => {
+  switch (platform.value) {
+    case 'synology':
+      return {
+        subtitle: '群晖 DSM 7 原生套件',
+        eyebrow: '群晖套件 · 管理台认证',
+        desc: '免 Docker 原生部署于群晖 Synology DSM 7，自动监听下载、按标签智能分拣并生成影视刮削信息。',
+        nfoTag: 'Emby / Jellyfin NFO',
+        httpHint: '当前使用 HTTP，密码和验证码会以明文传输。建议通过群晖 DSM 反向代理 HTTPS 入口访问。',
+        blockedHint: '管理员尚未初始化。请通过群晖套件安装向导重新安装，或在 SSH 中以套件用户运行 ',
+      }
+    case 'linux':
+      return {
+        subtitle: 'NAS / Linux 原生应用',
+        eyebrow: '本地服务 · 管理台认证',
+        desc: '免 Docker 原生部署于 Linux / NAS，自动监听下载、按标签智能分拣并生成影视刮削信息。',
+        nfoTag: '媒体库 NFO 刮削',
+        httpHint: '当前使用 HTTP，密码和验证码会以明文传输。建议通过 HTTPS 反向代理或启用内置 TLS 访问。',
+        blockedHint: '管理员尚未初始化。请在设备上运行 ',
+      }
+    default:
+      return {
+        subtitle: '飞牛 NAS 原生应用',
+        eyebrow: '飞牛应用 · 管理台认证',
+        desc: '免 Docker 原生部署于飞牛 NAS，自动监听下载、按标签智能分拣并生成影视刮削信息。',
+        nfoTag: '飞牛影视 NFO',
+        httpHint: '当前使用 HTTP，密码和验证码会以明文传输。建议通过飞牛 HTTPS 桌面网关或 HTTPS 反向代理访问。',
+        blockedHint: '管理员尚未初始化。请通过飞牛安装向导重新安装，或在 NAS 上运行 ',
+      }
+  }
+})
+const editionTag = computed(() => (auth.value?.edition === 'lite' ? 'Lite 轻量版' : ''))
 const password = ref('')
 const confirmation = ref('')
+const confirmInsecureHTTP = ref(false)
 const visible = ref(false)
 const busy = ref(false)
 const error = ref('')
 const seconds = ref(0)
+const insecureBlocked = computed(() => !transportSecure.value && !confirmInsecureHTTP.value)
 repeat(() => { if (seconds.value > 0) seconds.value-- }, 1000)
 
 async function submit() {
-  if (busy.value || seconds.value || blocked.value) return
+  if (busy.value || seconds.value || blocked.value || insecureBlocked.value) return
   busy.value = true
   error.value = ''
   try {
@@ -42,7 +77,7 @@ async function submit() {
           <img :src="appUrl('plane.svg')" alt="">
           <div>
             Telegram 视频下载器
-            <small>飞牛 NAS 原生应用</small>
+            <small>{{ platformCopy.subtitle }}</small>
           </div>
         </div>
         <svg class="illustration" viewBox="0 0 420 300" aria-hidden="true">
@@ -80,11 +115,12 @@ async function submit() {
         </svg>
         <div class="cover-copy">
           <h2>私有频道与收藏夹自动归档</h2>
-          <p>免 Docker 原生部署于飞牛 NAS，自动监听下载、按标签智能分拣并生成影视刮削信息。</p>
+          <p>{{ platformCopy.desc }}</p>
           <div class="cover-tags">
             <span class="cover-tag">本地原生运行</span>
             <span class="cover-tag">#标签 智能分类</span>
-            <span class="cover-tag">飞牛影视 NFO</span>
+            <span class="cover-tag">{{ platformCopy.nfoTag }}</span>
+            <span v-if="editionTag" class="cover-tag">{{ editionTag }}</span>
           </div>
         </div>
       </div>
@@ -93,15 +129,22 @@ async function submit() {
           <img :src="appUrl('plane.svg')" alt="">Telegram 视频下载器
         </div>
         <div>
-          <span class="eyebrow">飞牛应用 · 管理台认证</span>
+          <span class="eyebrow">{{ platformCopy.eyebrow }}</span>
           <h1>{{ setup ? '设置管理员密码' : '管理员登录' }}</h1>
           <p class="muted">{{ setup ? '首次使用，请为管理台设置密码。' : '登录后管理订阅源、下载队列与媒体归档。' }}</p>
         </div>
-        <div v-if="!transportSecure" class="notice warn">
-          <ShieldAlert /><span>当前使用 HTTP，密码和验证码会以明文传输。建议通过 HTTPS 访问。</span>
+        <div v-if="!transportSecure" class="notice warn stack tight">
+          <div class="row gap-8 notice-lead">
+            <ShieldAlert />
+            <span>{{ platformCopy.httpHint }}</span>
+          </div>
+          <label class="check">
+            <input v-model="confirmInsecureHTTP" type="checkbox">
+            <span>我处于可信局域网，已知晓明文传输风险并确认继续登录</span>
+          </label>
         </div>
         <div v-if="blocked" class="notice warn">
-          管理员尚未初始化。请通过飞牛安装向导重新安装，或在 NAS 上运行 <code>tg-fnos-dl reset-password</code> 设置密码。
+          {{ platformCopy.blockedHint }}<code>tg-fnos-dl reset-password</code> 设置密码。
         </div>
         <template v-else>
           <label>管理员密码
@@ -119,8 +162,8 @@ async function submit() {
               <input v-model="confirmation" :type="visible ? 'text' : 'password'" autocomplete="new-password" placeholder="请再次输入密码" required>
             </span>
           </label>
-          <p v-if="error" role="alert" class="danger" style="font-size:13px;font-weight:520">{{ error }}</p>
-          <button class="primary big" :disabled="busy || seconds > 0">
+          <p v-if="error" role="alert" class="notice error">{{ error }}</p>
+          <button class="primary big" :disabled="busy || seconds > 0 || insecureBlocked">
             {{ seconds ? seconds + ' 秒后重试' : busy ? '正在验证…' : setup ? '创建并登录' : '登录管理台' }}
             <ArrowRight />
           </button>
@@ -130,3 +173,13 @@ async function submit() {
     </section>
   </main>
 </template>
+
+<style scoped>
+.notice-lead {
+  align-items: flex-start;
+  color: var(--amber);
+}
+.notice-lead > svg {
+  margin-top: 2px;
+}
+</style>

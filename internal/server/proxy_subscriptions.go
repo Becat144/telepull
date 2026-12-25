@@ -81,43 +81,43 @@ func normalizeFetchChannel(raw string) (channel string, storedMode string, ok bo
 	}
 }
 
-func (s *Server) fetchSubscriptionContent(ctx context.Context, rawURL, channel string) ([]byte, error) {
+func (s *Server) fetchSubscriptionContent(ctx context.Context, rawURL, channel string) (proxy.SubscriptionFetchResult, error) {
 	fetcher := s.subFetcher
 	if fetcher == nil {
 		fetcher = proxy.NewSubscriptionFetcher(proxy.DefaultSubscriptionFetchConfig())
 	}
 	switch channel {
 	case "direct":
-		return fetcher.Fetch(ctx, rawURL, "")
+		return fetcher.FetchWithMeta(ctx, rawURL, "")
 	case "proxy":
 		if s.proxyMgr == nil {
-			return nil, proxy.ErrProxyUnavailable
+			return proxy.SubscriptionFetchResult{}, proxy.ErrProxyUnavailable
 		}
 		lease, err := s.proxyMgr.Acquire(ctx)
 		if err != nil {
-			return nil, err
+			return proxy.SubscriptionFetchResult{}, err
 		}
 		defer lease.Release()
 		if lease.URL == "" {
 			// 明确指定经代理拉取，但当前模式为直连时返回不可用，避免误导用户。
-			return nil, proxy.ErrProxyUnavailable
+			return proxy.SubscriptionFetchResult{}, proxy.ErrProxyUnavailable
 		}
-		return fetcher.Fetch(ctx, rawURL, lease.URL)
+		return fetcher.FetchWithMeta(ctx, rawURL, lease.URL)
 	default: // auto：若当前代理可用则优先经代理，冷启动或代理未就绪时回退直连
 		if s.proxyMgr != nil && s.proxyReady() {
 			if lease, err := s.proxyMgr.Acquire(ctx); err == nil {
 				proxyURL := lease.URL
-				data, fetchErr := fetcher.Fetch(ctx, rawURL, proxyURL)
+				res, fetchErr := fetcher.FetchWithMeta(ctx, rawURL, proxyURL)
 				lease.Release()
 				if fetchErr == nil {
-					return data, nil
+					return res, nil
 				}
 				if proxyURL == "" {
-					return nil, fetchErr
+					return proxy.SubscriptionFetchResult{}, fetchErr
 				}
 			}
 		}
-		return fetcher.Fetch(ctx, rawURL, "")
+		return fetcher.FetchWithMeta(ctx, rawURL, "")
 	}
 }
 
@@ -251,10 +251,10 @@ func (s *Server) doRefreshSubscription(ctx context.Context, subID, channel strin
 	}
 
 	now := time.Now().Unix()
-	body, fetchErr := s.fetchSubscriptionContent(ctx, sub.URL, channel)
+	fetchRes, fetchErr := s.fetchSubscriptionContent(ctx, sub.URL, channel)
 	var parsed proxy.ImportResult
 	if fetchErr == nil {
-		parsed, fetchErr = proxy.ParseSubscription(body, proxy.ParseSubscriptionOptions{
+		parsed, fetchErr = proxy.ParseSubscription(fetchRes.Body, proxy.ParseSubscriptionOptions{
 			SubscriptionID: sub.ID,
 			BlockedPorts:   []uint16{uint16(s.cfg.ServicePort)},
 		})
@@ -308,6 +308,7 @@ func (s *Server) doRefreshSubscription(ctx context.Context, subID, channel strin
 	nextCat.Nodes = merged
 	updatedSub.LastSuccessAt = now
 	updatedSub.LastErrorCode = ""
+	updatedSub.UserInfo = fetchRes.UserInfo
 	nextCat.Subscriptions[subIdx] = updatedSub
 
 	nextProf := curProf

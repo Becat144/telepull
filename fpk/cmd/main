@@ -50,7 +50,20 @@ start() {
     pidfile="$TRIM_PKGVAR/app.pid"
     sockfile="$TRIM_PKGVAR/app.sock"
     export TRIM_PKGVAR
-    export APP_ENV=production TDL_BIN="$TRIM_APPDEST/bin/tdl"
+    export APP_ENV=production APP_PLATFORM=fnos TDL_BIN="$TRIM_APPDEST/bin/tdl"
+    if [[ -f "$TRIM_PKGVAR/service.env" && ! -L "$TRIM_PKGVAR/service.env" ]]; then
+        while IFS= read -r line || [[ -n $line ]]; do
+            line="${line%%#*}"
+            [[ $line =~ ^[[:space:]]*(LISTEN_ADDR|TG_FNOS_GOOGLE_CLIENT_ID|TG_FNOS_GOOGLE_CLIENT_SECRET|TG_FNOS_ONEDRIVE_CLIENT_ID)[[:space:]]*=[[:space:]]*(.*)[[:space:]]*$ ]] || continue
+            key="${BASH_REMATCH[1]}"
+            val="${BASH_REMATCH[2]}"
+            val="${val#\"}"
+            val="${val%\"}"
+            val="${val#\'}"
+            val="${val%\'}"
+            [[ -n $val ]] && export "$key=$val"
+        done < "$TRIM_PKGVAR/service.env"
+    fi
     if [[ -z ${SING_BOX_BIN:-} && -x "${TRIM_APPDEST}/bin/sing-box" ]]; then
         export SING_BOX_BIN="${TRIM_APPDEST}/bin/sing-box"
     fi
@@ -58,6 +71,7 @@ start() {
     export TRIM_GATEWAY_SOCKET="$sockfile"
     export TRIM_GATEWAY_PREFIX="/app/tg-fnos-dl"
     if [[ -n ${TRIM_DATA_ACCESSIBLE_PATHS:-} ]]; then
+        export TRIM_DATA_ACCESSIBLE_PATHS
         export TRIM_DATA_SHARE_PATHS="${TRIM_DATA_SHARE_PATHS:+$TRIM_DATA_SHARE_PATHS:}$TRIM_DATA_ACCESSIBLE_PATHS"
     fi
     [[ -x $bin && -x $TDL_BIN ]] || fail '应用程序或 tdl 不可执行'

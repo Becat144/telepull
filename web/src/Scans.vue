@@ -1,17 +1,43 @@
 <script setup lang="ts">
 import { ask } from './confirm'
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { History, Pause, Play, Plus, X } from 'lucide-vue-next'
 import { bytes, dashboard, onPush, post, repeat, run, usePage, when } from './api'
 import { modes, reasons, statuses, type Preview, type Scan } from './models'
 import Drawer from './Drawer.vue'
 
+const props = defineProps<{ embedded?: boolean }>()
+const route = useRoute()
+
 const { rows, load, loading } = usePage<Scan>(() => 'scans')
-const selected = Number(new URLSearchParams(location.search).get('source'))
+const selected = Number(route.query.source || 0)
 const open = ref(!!selected)
 const form = ref({ source_id: selected || dashboard.value?.sources?.[0]?.id || 0, mode: 'recent_n', recent: 100, from_id: 1, to_id: 100, from: '', to: '' })
 const preview = ref<Preview>()
 const busy = ref(false)
+
+watch(
+  () => route.query.source,
+  val => {
+    const sid = Number(val || 0)
+    if (sid > 0) {
+      form.value.source_id = sid
+      preview.value = undefined
+      open.value = true
+    }
+  },
+)
+
+function openNew() {
+  if (!form.value.source_id && dashboard.value?.sources?.length) {
+    form.value.source_id = dashboard.value.sources[0].id
+  }
+  preview.value = undefined
+  open.value = true
+}
+
+defineExpose({ openNew })
 const payload = computed(() => {
   const { source_id, mode, from, to, recent, from_id, to_id } = form.value
   const base = { source_id, mode }
@@ -32,7 +58,10 @@ async function submit() {
   const body = payload.value
   await run(async () => {
     if (start) {
-      await post('scans', body)
+      const execBody = preview.value?.from_id
+        ? { ...body, preview_from_id: preview.value.from_id, preview_upper_bound: preview.value.upper_bound_msg_id }
+        : body
+      await post('scans', execBody)
       open.value = false
       preview.value = undefined
       await load(1)
@@ -51,47 +80,50 @@ async function act(id: number, action: string) {
 }
 </script>
 <template>
-  <div class="stack page-view">
-    <div class="page-head">
+  <div class="stack" :class="{ 'page-view': !props.embedded }">
+    <div v-if="!props.embedded" class="page-head">
       <div>
         <span class="eyebrow">飞牛应用 · 历史回溯</span>
         <h2>扫描任务</h2>
       </div>
-      <button class="primary" @click="open = true; preview = undefined"><Plus />新建扫描</button>
+      <button class="primary" @click="openNew"><Plus />新建扫描</button>
     </div>
 
     <section class="panel">
-      <div class="toolbar">
+      <div class="toolbar panel-head">
         <h2 class="heading-with-icon"><History />扫描记录</h2>
         <span class="pill push">共 {{ rows.length }} 条记录</span>
       </div>
       <article v-for="s in rows" :key="s.id" class="scan">
-        <div class="row">
-          <strong>{{ dashboard?.sources?.find(a => a.id === s.source_id)?.title || '订阅 #' + s.source_id }}</strong>
-          <span class="pill" :class="s.status">{{ statuses[s.status] || s.status }}</span>
-          <div v-if="!['cancelled', 'completed'].includes(s.status)" class="actions push">
+        <div class="row split">
+          <div class="row gap-8 min-w-0">
+            <strong>{{ dashboard?.sources?.find(a => a.id === s.source_id)?.title || '订阅 #' + s.source_id }}</strong>
+            <span class="pill" :class="s.status">{{ statuses[s.status] || s.status }}</span>
+          </div>
+          <div v-if="!['cancelled', 'completed'].includes(s.status)" class="actions">
             <button v-if="s.status === 'paused'" :disabled="busy" @click="act(s.id, 'resume')"><Play />恢复</button>
             <button v-else :disabled="busy" @click="act(s.id, 'pause')"><Pause />暂停</button>
-            <button :disabled="busy" @click="act(s.id, 'cancel')"><X />取消</button>
+            <button class="danger" :disabled="busy" @click="act(s.id, 'cancel')"><X />取消</button>
           </div>
         </div>
         <small>#{{ s.id }} · {{ modes[s.mode] }} · {{ when(s.created_at) }}</small>
         <progress max="100" :value="s.progress" />
-        <div class="row" style="gap:8px">
+        <div class="row gap-8">
           <span class="pill downloading">{{ Math.round(s.progress) }}%</span>
           <span class="pill">已扫描 {{ s.scanned_count }}</span>
           <span class="pill completed">匹配 {{ s.matched_count }}</span>
           <span class="pill">跳过 {{ s.skipped_count }}</span>
         </div>
-        <div v-if="s.skipped && Object.keys(s.skipped).length" class="row" style="margin-top:8px;gap:6px">
-          <small v-for="(count, reason) in s.skipped" :key="reason" class="pill">{{ reasons[reason] || reason }} {{ count }}</small>
+        <div v-if="s.skipped && Object.keys(s.skipped).length" class="row gap-6 mt-2">
+          <span v-for="(count, reason) in s.skipped" :key="reason" class="pill">{{ reasons[reason] || reason }} {{ count }}</span>
         </div>
-        <p v-if="s.error_msg" class="danger" style="margin-top:6px">{{ s.error_msg }}</p>
+        <p v-if="s.error_msg" class="notice error mt-2">{{ s.error_msg }}</p>
       </article>
       <div v-if="!rows.length" class="empty">
         <History />
-        <span>{{ loading ? '正在读取记录…' : '尚无扫描记录。先预览匹配结果，再将历史视频加入队列。' }}</span>
-        <button class="primary" @click="open = true; preview = undefined"><Plus />新建扫描</button>
+        <strong>{{ loading ? '正在读取记录…' : '尚无扫描记录' }}</strong>
+        <small v-if="!loading">先预览匹配结果，再将历史视频加入队列。</small>
+        <button class="primary" @click="openNew"><Plus />新建扫描</button>
       </div>
     </section>
 
@@ -122,11 +154,12 @@ async function act(id: number, action: string) {
         <label>结束消息 ID<input v-model.number="form.to_id" type="number" :min="form.from_id" required></label>
       </div>
       <div v-if="preview" class="inset stack tight">
-        <h2>预计匹配 {{ preview.matched }} 条 · {{ bytes(preview.bytes) }}</h2>
-        <span>已扫描 {{ preview.scanned }} 条，消息上界 #{{ preview.upper_bound_msg_id }}</span>
-        <div class="row" style="gap:6px">
+        <h3>预计匹配 {{ preview.matched }} 条 · {{ bytes(preview.bytes) }}</h3>
+        <small>已扫描 {{ preview.scanned }} 条，消息上界 #{{ preview.upper_bound_msg_id }}</small>
+        <div class="row gap-6">
           <span v-for="(count, reason) in preview.skipped" :key="reason" class="pill">{{ reasons[reason] || reason }} {{ count }}</span>
         </div>
+        <small v-if="preview.sampled" class="warning">区间消息较多，预览仅采样最近 10,000 条消息范围（确认后将完整扫描 #{{ preview.from_id }}–#{{ preview.upper_bound_msg_id }}）。</small>
         <small>预览未写入队列。实际入队数量会受新消息和重复文件影响。</small>
       </div>
       <small v-else>预览只统计匹配结果。消息较多时可能需要几分钟。</small>

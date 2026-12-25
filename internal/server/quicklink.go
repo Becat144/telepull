@@ -154,26 +154,36 @@ type quickLinkRequest struct {
 	MediaMode    string `json:"media_mode"`
 	Category     string `json:"category"`
 	Priority     int64  `json:"priority"`
+	AllowPartial bool   `json:"allow_partial"`
+}
+
+type quickLinkEntryResult struct {
+	RawLink   string              `json:"raw_link"`
+	Status    string              `json:"status"` // ready | duplicate | no_video | no_access | invalid
+	ErrorCode string              `json:"error_code,omitempty"`
+	Reason    string              `json:"reason,omitempty"`
+	Items     []quickLinkItemView `json:"items,omitempty"`
 }
 
 type quickLinkItemView struct {
-	PeerKey         string   `json:"peer_key"`
-	ChannelTitle    string   `json:"channel_title"`
-	MsgID           int64    `json:"msg_id"`
-	GroupedID       int64    `json:"grouped_id"`
-	PartIndex       int      `json:"part_index"`
-	PartTotal       int      `json:"part_total"`
-	Title           string   `json:"title"`
-	FileName        string   `json:"file_name"`
-	FileSize        int64    `json:"file_size"`
-	DurationSec     float64  `json:"duration_sec"`
-	Width           int      `json:"width"`
-	Height          int      `json:"height"`
-	Tags            []string `json:"tags"`
-	MatchedCategory string   `json:"matched_category"`
-	ResolvedTarget  string   `json:"resolved_target"`
-	ResolvedMode    string   `json:"resolved_mode"`
-	AlreadyExists   bool     `json:"already_exists"`
+	Destination     taskDestination `json:"destination"`
+	PeerKey         string          `json:"peer_key"`
+	ChannelTitle    string          `json:"channel_title"`
+	MsgID           int64           `json:"msg_id"`
+	GroupedID       int64           `json:"grouped_id"`
+	PartIndex       int             `json:"part_index"`
+	PartTotal       int             `json:"part_total"`
+	Title           string          `json:"title"`
+	FileName        string          `json:"file_name"`
+	FileSize        int64           `json:"file_size"`
+	DurationSec     float64         `json:"duration_sec"`
+	Width           int             `json:"width"`
+	Height          int             `json:"height"`
+	Tags            []string        `json:"tags"`
+	MatchedCategory string          `json:"matched_category"`
+	ResolvedTarget  string          `json:"resolved_target"`
+	ResolvedMode    string          `json:"resolved_mode"`
+	AlreadyExists   bool            `json:"already_exists"`
 }
 
 type resolvedQuickItem struct {
@@ -229,11 +239,22 @@ func (s *Server) resolveDialogForLink(ctx context.Context, ss *engine.Sessions, 
 	return store.Dialog{}, fmt.Errorf("未在已加入的对话中找到 @%s，请先在 Telegram 订阅或加入该频道", link.Username)
 }
 
-func (s *Server) resolveQuickItems(ctx context.Context, req quickLinkRequest) ([]resolvedQuickItem, []quickLinkItemView, error) {
-	links, err := ParseTelegramLinks(req.Links)
-	if err != nil {
-		return nil, nil, err
+func (s *Server) resolveQuickItemsDetailed(ctx context.Context, req quickLinkRequest) ([]resolvedQuickItem, []quickLinkItemView, []quickLinkEntryResult, error) {
+	rawTokens := linkSplitRe.Split(strings.TrimSpace(req.Links), -1)
+	var tokens []string
+	for _, p := range rawTokens {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			tokens = append(tokens, p)
+		}
 	}
+	if len(tokens) == 0 {
+		return nil, nil, nil, errors.New("请粘贴至少一条 Telegram 消息链接")
+	}
+	if len(tokens) > 50 {
+		return nil, nil, nil, errors.New("单次最多解析 50 条链接")
+	}
+
 	s.mu.RLock()
 	ss := s.sessions
 	defaultTarget := s.settings.DefaultTarget
@@ -243,42 +264,74 @@ func (s *Server) resolveQuickItems(ctx context.Context, req quickLinkRequest) ([
 	s.mu.RUnlock()
 
 	if ss == nil {
-		return nil, nil, engine.ErrOffline
+		return nil, nil, nil, engine.ErrOffline
 	}
 	targetOverride := strings.TrimSpace(req.TargetDir)
 	if targetOverride != "" {
 		real, err := config.ValidateAllowedPath(targetOverride, allowedRoots)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if err := config.ProbeWritable(real, allowedRoots); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		targetOverride = real
 	}
 	modeOverride := strings.TrimSpace(req.MediaMode)
 	if modeOverride != "" && modeOverride != "tvshow" && modeOverride != "movie" && modeOverride != "flat" {
-		return nil, nil, errors.New("归档布局无效")
+		return nil, nil, nil, errors.New("归档布局无效")
 	}
 	catOverride := strings.TrimSpace(req.Category)
 	if catOverride != "" {
 		if _, err := ruleengine.ChannelName(catOverride); err != nil || strings.ContainsAny(catOverride, "/\\") || strings.Contains(catOverride, "..") {
-			return nil, nil, errors.New("自定义分类目录名无效")
+			return nil, nil, nil, errors.New("自定义分类目录名无效")
 		}
 	}
 	includeGroup := req.IncludeGroup == nil || *req.IncludeGroup
 	refreshed := false
 	var resolved []resolvedQuickItem
+	driveCfg, driveErr := s.driveService().Load()
 	var views []quickLinkItemView
+	var results []quickLinkEntryResult
+	seenLink := make(map[string]bool)
 	seenMsg := make(map[string]bool)
 
 	// 仅要求是视频即可，单链接随手下不受全局最小体积/时长误杀，方便用户精确拉取指定短视频。
 	permissiveVideoRule := ruleengine.Rule{AllowAnimated: true}
 
-	for _, link := range links {
+	for _, rawToken := range tokens {
+		link, err := parseOneTelegramLink(rawToken)
+		if err != nil {
+			msg := fmt.Sprintf("链接 %q 无效: %v", rawToken, err)
+			if !req.AllowPartial {
+				return nil, nil, nil, errors.New(msg)
+			}
+			results = append(results, quickLinkEntryResult{
+				RawLink:   rawToken,
+				Status:    "invalid",
+				ErrorCode: "invalid_link",
+				Reason:    err.Error(),
+			})
+			continue
+		}
+		linkKey := fmt.Sprintf("%s:%d:%d", strings.ToLower(link.Username), link.ChannelID, link.MsgID)
+		if seenLink[linkKey] {
+			continue
+		}
+		seenLink[linkKey] = true
+
 		d, err := s.resolveDialogForLink(ctx, ss, link, &refreshed)
 		if err != nil {
-			return nil, nil, err
+			if !req.AllowPartial {
+				return nil, nil, nil, err
+			}
+			results = append(results, quickLinkEntryResult{
+				RawLink:   rawToken,
+				Status:    "no_access",
+				ErrorCode: "dialog_not_joined",
+				Reason:    err.Error(),
+			})
+			continue
 		}
 		lo, hi := link.MsgID, link.MsgID
 		if includeGroup {
@@ -288,7 +341,16 @@ func (s *Server) resolveQuickItems(ctx context.Context, req quickLinkRequest) ([
 		tempSrc := store.Source{AccountID: ss.UserID(), PeerKey: d.PeerKey, PeerType: d.PeerType, RawPeerID: d.RawPeerID, TDLChatArg: d.TDLChatArg, Title: d.Title}
 		msgs, err := poller.Window(ctx, ss, engine.Interactive, tempSrc, lo, hi)
 		if err != nil {
-			return nil, nil, err
+			if !req.AllowPartial {
+				return nil, nil, nil, err
+			}
+			results = append(results, quickLinkEntryResult{
+				RawLink:   rawToken,
+				Status:    "no_access",
+				ErrorCode: "message_unavailable",
+				Reason:    err.Error(),
+			})
+			continue
 		}
 		var targetMsg *engine.Message
 		for i := range msgs {
@@ -298,7 +360,17 @@ func (s *Server) resolveQuickItems(ctx context.Context, req quickLinkRequest) ([
 			}
 		}
 		if targetMsg == nil {
-			return nil, nil, fmt.Errorf("未找到消息 #%d（消息可能已删除或无访问权限）", link.MsgID)
+			msg := fmt.Sprintf("未找到消息 #%d（消息可能已删除或无访问权限）", link.MsgID)
+			if !req.AllowPartial {
+				return nil, nil, nil, errors.New(msg)
+			}
+			results = append(results, quickLinkEntryResult{
+				RawLink:   rawToken,
+				Status:    "no_access",
+				ErrorCode: "message_unavailable",
+				Reason:    msg,
+			})
+			continue
 		}
 		var group []engine.Message
 		if includeGroup && targetMsg.GroupedID != 0 {
@@ -316,6 +388,8 @@ func (s *Server) resolveQuickItems(ctx context.Context, req quickLinkRequest) ([
 		}
 		evals := ruleengine.EvaluateGroup(rawGroup, permissiveVideoRule)
 		foundVideo := false
+		var entryViews []quickLinkItemView
+		allDup := true
 		for i, ev := range evals {
 			if ev.SkipReason != "" {
 				continue
@@ -331,7 +405,9 @@ func (s *Server) resolveQuickItems(ctx context.Context, req quickLinkRequest) ([
 			effRoute := globalRouting
 			baseTarget := defaultTarget
 			baseMode := defaultMode
+			var sourceID int64
 			if existingSrc, err := s.db.SourceByPeer(ss.UserID(), d.PeerKey); err == nil && !existingSrc.Deleted && !existingSrc.IsSystem {
+				sourceID = existingSrc.ID
 				baseTarget = existingSrc.TargetDir
 				baseMode = existingSrc.MediaMode
 				if srcCfg, err := ruleengine.ParseSourceRouting(existingSrc.RoutingRulesJSON); err == nil {
@@ -359,12 +435,19 @@ func (s *Server) resolveQuickItems(ctx context.Context, req quickLinkRequest) ([
 			finalTarget := firstStr(dec.Primary.TargetDir, baseTarget)
 			finalMode := firstStr(dec.Primary.MediaMode, baseMode)
 			_, dupErr := s.db.FindDownloaded(ss.UserID(), d.PeerKey, ev.MsgID)
+			alreadyExists := dupErr == nil
+			if !alreadyExists {
+				allDup = false
+			}
 			resolved = append(resolved, resolvedQuickItem{dialog: d, result: ev, rawJSON: group[i].JSON, decision: dec})
 			tags := ev.Hashtags()
 			if tags == nil {
 				tags = []string{}
 			}
-			views = append(views, quickLinkItemView{
+			// 快捷指令也复用这个响应，只提供网盘类型，不返回账号和云端文件夹地址。
+			dest := destinationForTask(store.Task{SourceID: sourceID, ResolvedTargetDir: finalTarget, Status: "pending"}, driveCfg, driveErr)
+			iv := quickLinkItemView{
+				Destination:     taskDestination{Provider: dest.Provider, Issue: dest.Issue},
 				PeerKey:         d.PeerKey,
 				ChannelTitle:    d.Title,
 				MsgID:           ev.MsgID,
@@ -381,14 +464,45 @@ func (s *Server) resolveQuickItems(ctx context.Context, req quickLinkRequest) ([
 				MatchedCategory: dec.Primary.CategorySubdir,
 				ResolvedTarget:  finalTarget,
 				ResolvedMode:    finalMode,
-				AlreadyExists:   dupErr == nil,
-			})
+				AlreadyExists:   alreadyExists,
+			}
+			views = append(views, iv)
+			entryViews = append(entryViews, iv)
 		}
 		if !foundVideo {
-			return nil, nil, fmt.Errorf("消息 #%d 不包含可下载的视频文件", link.MsgID)
+			msg := fmt.Sprintf("消息 #%d 不包含可下载的视频文件", link.MsgID)
+			if !req.AllowPartial {
+				return nil, nil, nil, errors.New(msg)
+			}
+			results = append(results, quickLinkEntryResult{
+				RawLink:   rawToken,
+				Status:    "no_video",
+				ErrorCode: "no_video",
+				Reason:    msg,
+			})
+			continue
+		}
+		status := "ready"
+		if len(entryViews) > 0 && allDup {
+			status = "duplicate"
+		}
+		results = append(results, quickLinkEntryResult{
+			RawLink: rawToken,
+			Status:  status,
+			Items:   entryViews,
+		})
+	}
+	return resolved, views, results, nil
+}
+
+func countFailedQuickResults(results []quickLinkEntryResult) int {
+	n := 0
+	for _, r := range results {
+		if r.Status == "invalid" || r.Status == "no_access" || r.Status == "no_video" {
+			n++
 		}
 	}
-	return resolved, views, nil
+	return n
 }
 
 func (s *Server) parseQuickDownload(w http.ResponseWriter, r *http.Request) {
@@ -397,12 +511,20 @@ func (s *Server) parseQuickDownload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
-	_, views, err := s.resolveQuickItems(r.Context(), req)
+	_, views, results, err := s.resolveQuickItemsDetailed(r.Context(), req)
 	if err != nil {
 		fail(w, 400, err)
 		return
 	}
-	respond(w, M{"items": views, "total": len(views)}, nil)
+	if views == nil {
+		views = []quickLinkItemView{}
+	}
+	respond(w, M{
+		"items":        views,
+		"total":        len(views),
+		"results":      results,
+		"failed_count": countFailedQuickResults(results),
+	}, nil)
 }
 
 func (s *Server) submitQuickDownload(w http.ResponseWriter, r *http.Request) {
@@ -411,7 +533,7 @@ func (s *Server) submitQuickDownload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
-	items, views, err := s.resolveQuickItems(r.Context(), req)
+	items, views, results, err := s.resolveQuickItemsDetailed(r.Context(), req)
 	if err != nil {
 		fail(w, 400, err)
 		return
@@ -433,45 +555,57 @@ func (s *Server) submitQuickDownload(w http.ResponseWriter, r *http.Request) {
 
 	var taskIDs []int64
 	var skippedDup int
-	err = s.db.Write(r.Context(), func(tx *store.Tx) error {
-		for _, it := range items {
-			src, err := tx.EnsureQuickSource(store.Source{
-				AccountID:       ss.UserID(),
-				PeerKey:         it.dialog.PeerKey,
-				PeerType:        it.dialog.PeerType,
-				RawPeerID:       it.dialog.RawPeerID,
-				TDLChatArg:      it.dialog.TDLChatArg,
-				Title:           firstStr(it.dialog.Title, "单链接下载"),
-				Username:        it.dialog.Username,
-				TargetDir:       defaultTarget,
-				MediaMode:       defaultMode,
-				NamingTemplate:  defaultTpl,
-				PollIntervalSec: 300,
-			})
-			if err != nil {
-				return err
+	if len(items) > 0 {
+		err = s.db.Write(r.Context(), func(tx *store.Tx) error {
+			for _, it := range items {
+				src, err := tx.EnsureQuickSource(store.Source{
+					AccountID:       ss.UserID(),
+					PeerKey:         it.dialog.PeerKey,
+					PeerType:        it.dialog.PeerType,
+					RawPeerID:       it.dialog.RawPeerID,
+					TDLChatArg:      it.dialog.TDLChatArg,
+					Title:           firstStr(it.dialog.Title, "单链接下载"),
+					Username:        it.dialog.Username,
+					TargetDir:       defaultTarget,
+					MediaMode:       defaultMode,
+					NamingTemplate:  defaultTpl,
+					PollIntervalSec: 300,
+				})
+				if err != nil {
+					return err
+				}
+				task := poller.TaskFromDecision(src, it.result, it.rawJSON, it.decision, allowedRoots)
+				id, err := tx.EnqueueOrRetryTx(store.EnqueueRequest{Task: task})
+				if errors.Is(err, store.ErrDuplicate) {
+					skippedDup++
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				taskIDs = append(taskIDs, id)
 			}
-			task := poller.TaskFromDecision(src, it.result, it.rawJSON, it.decision, allowedRoots)
-			id, err := tx.EnqueueOrRetryTx(store.EnqueueRequest{Task: task})
-			if errors.Is(err, store.ErrDuplicate) {
-				skippedDup++
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			taskIDs = append(taskIDs, id)
+			return nil
+		})
+		if err != nil {
+			fail(w, 409, err)
+			return
 		}
-		return nil
-	})
-	if err != nil {
-		fail(w, 409, err)
-		return
+		if counts, e := s.db.TaskCounts(); e == nil {
+			s.hub.broadcast("task_status", M{"counts": counts})
+		}
 	}
-	if counts, e := s.db.TaskCounts(); e == nil {
-		s.hub.broadcast("task_status", M{"counts": counts})
+	if views == nil {
+		views = []quickLinkItemView{}
 	}
-	respond(w, M{"enqueued": len(taskIDs), "skipped_duplicate": skippedDup, "task_ids": taskIDs, "items": views}, nil)
+	respond(w, M{
+		"enqueued":          len(taskIDs),
+		"skipped_duplicate": skippedDup,
+		"task_ids":          taskIDs,
+		"items":             views,
+		"results":           results,
+		"failed_count":      countFailedQuickResults(results),
+	}, nil)
 }
 
 func (s *Server) quickDownloadWebhook(w http.ResponseWriter, r *http.Request) {

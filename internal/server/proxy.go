@@ -21,6 +21,8 @@ func (s *Server) registerProxy(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/proxy/mode", s.putProxyMode)
 	m.HandleFunc("POST /api/proxy/retry", s.retryProxy)
 	m.HandleFunc("POST /api/proxy/speedtest", s.speedProxy)
+	m.HandleFunc("POST /api/proxy/site-test", s.siteTestProxy)
+	m.HandleFunc("GET /api/proxy/ip-info", s.ipInfoProxy)
 
 	m.HandleFunc("GET /api/proxy/nodes", s.listProxyNodes)
 	m.HandleFunc("POST /api/proxy/nodes/import", s.importProxyNodes)
@@ -91,6 +93,7 @@ type proxyStatusResponse struct {
 	ActiveLeases      int64              `json:"active_leases"`
 	RetiringInstances int                `json:"retiring_instances"`
 	RestartCount      int                `json:"restart_count"`
+	MemoryBytes       int64              `json:"memory_bytes,omitempty"`
 	StartedAt         int64              `json:"started_at,omitempty"`
 	NextRetryAt       int64              `json:"next_retry_at,omitempty"`
 	ActiveNodeID      string             `json:"active_node_id,omitempty"`
@@ -135,6 +138,7 @@ func (s *Server) buildProxyStatus() proxyStatusResponse {
 		resp.ActiveLeases = st.ActiveLeases
 		resp.RetiringInstances = st.RetiringInstances
 		resp.RestartCount = st.RestartCount
+		resp.MemoryBytes = st.MemoryBytes
 		resp.StartedAt = st.StartedAt
 		resp.NextRetryAt = st.NextRetryAt
 		resp.ActiveNodeID = st.ActiveNodeID

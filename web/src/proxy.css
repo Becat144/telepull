@@ -1,0 +1,872 @@
+/* ==========================================================================
+   Proxy Bento Dashboard & Management Styles (.px-* namespace)
+   Adapts to light theme and :root[data-theme="dark"] via existing CSS tokens
+   ========================================================================== */
+
+.px-dash {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.px-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.px-card {
+  background: var(--panel);
+  border: 0.5px solid var(--edge);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  transition: box-shadow 0.2s var(--spring-snappy), border-color 0.2s ease;
+}
+
+.px-card:hover {
+  border-color: var(--edge-strong);
+}
+
+.px-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-height: 28px;
+}
+
+.px-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 620;
+  color: var(--fg);
+  letter-spacing: -0.013em;
+  font-family: var(--title);
+}
+
+.px-title-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--pale);
+  color: var(--blue);
+  flex-shrink: 0;
+}
+
+.px-title-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.px-title-icon.is-amber {
+  background: var(--cream);
+  color: var(--amber);
+}
+
+.px-title-icon.is-green {
+  background: var(--mint);
+  color: var(--green);
+}
+
+.px-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+button.px-icon-btn {
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: var(--radius-xs);
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+button.px-icon-btn:not(:disabled):hover {
+  background: var(--subtle);
+  border-color: transparent;
+  color: var(--fg);
+}
+
+button.px-icon-btn:disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+
+button.px-icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+button.px-pill-btn {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 0.5px solid var(--edge);
+  background: var(--soft);
+  box-shadow: none;
+  color: var(--fg-2);
+  font-size: 12px;
+  font-weight: 520;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+button.px-pill-btn:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--solid) 34%, var(--edge));
+  color: var(--blue);
+  background: var(--pale);
+}
+
+button.px-pill-btn:disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+
+button.px-pill-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* --- 1. Top Left: Subscription / Proxy Overview --- */
+.px-sub-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+
+.px-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.px-sub-row svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.px-sub-name {
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.px-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.px-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.px-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--subtle);
+  overflow: hidden;
+}
+
+.px-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--solid), #32ade6);
+  transition: width 0.35s var(--spring-smooth);
+}
+
+.px-overview-stats {
+  display: grid;
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 0.82fr) minmax(0, 1.36fr);
+  gap: 8px;
+}
+
+.px-overview-stat {
+  background: var(--soft);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.px-overview-stat span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.px-overview-stat strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- 2. Top Right: Quick Group & Node Selector --- */
+.px-selector-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.px-field-box {
+  position: relative;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-sm);
+  background: var(--soft);
+  padding: 6px 10px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.px-field-box:focus-within {
+  border-color: var(--solid);
+  background: var(--panel);
+}
+
+.px-field-label {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.px-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.px-dash select.px-field-select,
+:root[data-theme="dark"] .px-dash select.px-field-select {
+  flex: 1;
+  min-width: 0;
+  min-height: 26px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--fg);
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 2px 24px 2px 0;
+  outline: none;
+  cursor: pointer;
+}
+
+.px-dash select.px-field-select:hover,
+.px-dash select.px-field-select:focus,
+:root[data-theme="dark"] .px-dash select.px-field-select:hover,
+:root[data-theme="dark"] .px-dash select.px-field-select:focus {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+
+.px-dash select.px-field-select option {
+  background: var(--panel);
+  color: var(--fg);
+}
+
+.px-lat-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  background: var(--subtle);
+  color: var(--muted);
+}
+
+.px-lat-badge.is-good {
+  background: var(--mint);
+  color: var(--green);
+}
+
+.px-lat-badge.is-warn {
+  background: var(--cream);
+  color: var(--amber);
+}
+
+.px-lat-badge.is-bad {
+  background: var(--rose);
+  color: var(--red);
+}
+
+/* --- 3. Second Row: Network Core Settings & Proxy Mode --- */
+.px-seg-bar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-start;
+  gap: 3px;
+  flex-wrap: wrap;
+  padding: 3px;
+  background: var(--subtle);
+  border-radius: var(--radius-sm);
+  max-width: 100%;
+}
+
+button.px-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 29px;
+  padding: 4px 12px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--fg-2);
+  font-size: 13px;
+  font-weight: 520;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.16s var(--spring-snappy), color 0.15s ease, box-shadow 0.16s ease;
+}
+
+button.px-seg-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+button.px-seg-btn:not(:disabled):hover {
+  background: color-mix(in srgb, var(--segment-active) 48%, transparent);
+  color: var(--fg);
+}
+
+button.px-seg-btn.is-active,
+button.px-seg-btn.is-active:not(:disabled):hover {
+  background: var(--segment-active);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: var(--shadow-segment);
+}
+
+button.px-seg-btn.is-active svg {
+  color: var(--solid);
+}
+
+button.px-seg-btn:disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+
+.px-desc-box {
+  position: relative;
+  border: 0.5px solid color-mix(in srgb, var(--solid) 22%, transparent);
+  background: var(--pale);
+  border-radius: var(--radius-md);
+  padding: 9px 12px;
+  font-size: 12.5px;
+  color: var(--fg-2);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.px-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  border: 0.5px solid var(--edge);
+  font-size: 12.5px;
+}
+
+.px-status-strip.is-ok {
+  background: var(--mint);
+  border-color: color-mix(in srgb, var(--switch-on) 26%, transparent);
+}
+
+.px-status-strip.is-warn {
+  background: var(--cream);
+  border-color: color-mix(in srgb, var(--amber-fill) 30%, transparent);
+}
+
+.px-status-strip.is-bad {
+  background: var(--rose);
+  border-color: color-mix(in srgb, var(--red-fill) 28%, transparent);
+}
+
+.px-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+
+.px-status-strip.is-ok .px-status-dot {
+  background: var(--switch-on);
+  box-shadow: 0 0 0 3px rgba(52, 199, 89, 0.22);
+}
+
+.px-status-strip.is-warn .px-status-dot {
+  background: var(--amber-fill);
+}
+
+.px-status-strip.is-bad .px-status-dot {
+  background: var(--red-fill);
+}
+
+.px-status-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  color: var(--fg-2);
+  font-size: 12px;
+}
+
+/* --- 4. Full-Width Traffic Chart & 3x2 KPI Tiles --- */
+.px-chart-box {
+  position: relative;
+  width: 100%;
+  height: 152px;
+  border-radius: var(--radius-sm);
+  background: var(--soft);
+  border: 1px solid var(--edge);
+  overflow: hidden;
+  padding: 10px 12px 24px;
+  display: flex;
+  flex-direction: column;
+}
+
+.px-chart-svg {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  display: block;
+}
+
+.px-chart-y {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  bottom: 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+  font-size: 10.5px;
+  font-family: var(--mono);
+  color: var(--muted);
+  z-index: 1;
+}
+
+.px-chart-x {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 6px;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+  font-size: 10.5px;
+  font-family: var(--mono);
+  color: var(--muted);
+}
+
+.px-chart-grid {
+  stroke: var(--edge);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.px-chart-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.px-legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--solid);
+  display: inline-block;
+  margin-right: 4px;
+}
+
+.px-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.px-kpi {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
+  border: 0.5px solid var(--edge);
+  min-width: 0;
+  background: var(--soft);
+}
+
+.px-kpi-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.px-kpi-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.px-kpi-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.px-kpi-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.px-kpi-val {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Soft tinted KPI variants — 统一复用全站语义色 Token，浅深主题自动适配 */
+.px-kpi-blue { background: var(--pale); border-color: color-mix(in srgb, var(--solid) 20%, transparent) }
+.px-kpi-blue .px-kpi-icon { background: color-mix(in srgb, var(--solid) 14%, transparent); color: var(--blue) }
+
+.px-kpi-green { background: var(--mint); border-color: color-mix(in srgb, var(--switch-on) 24%, transparent) }
+.px-kpi-green .px-kpi-icon { background: color-mix(in srgb, var(--switch-on) 18%, transparent); color: var(--green) }
+
+.px-kpi-amber { background: var(--cream); border-color: color-mix(in srgb, var(--amber-fill) 26%, transparent) }
+.px-kpi-amber .px-kpi-icon { background: color-mix(in srgb, var(--amber-fill) 18%, transparent); color: var(--amber) }
+
+.px-kpi-rose { background: var(--rose); border-color: color-mix(in srgb, var(--red-fill) 24%, transparent) }
+.px-kpi-rose .px-kpi-icon { background: color-mix(in srgb, var(--red-fill) 15%, transparent); color: var(--red) }
+
+/* --- 5. Bottom Left: Site Connectivity Test --- */
+.px-site-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.px-site-tile {
+  background: var(--soft);
+  border: 0.5px solid var(--edge);
+  border-radius: var(--radius-md);
+  padding: 12px 4px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.px-site-tile:hover {
+  border-color: var(--edge-strong);
+  transform: translateY(-1px);
+}
+
+.px-site-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+}
+
+.px-site-logo svg {
+  width: 20px;
+  height: 20px;
+}
+
+.px-site-name {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.px-dash button.px-site-btn {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  min-height: 24px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--solid);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 0.15s ease;
+}
+
+.px-dash button.px-site-btn:not(:disabled):hover {
+  background: var(--pale);
+  border-color: transparent;
+  color: var(--solid);
+}
+
+.px-dash button.px-site-btn.is-good,
+.px-dash button.px-site-btn.is-good:not(:disabled):hover {
+  color: var(--green);
+  background: var(--mint);
+}
+
+.px-dash button.px-site-btn.is-warn,
+.px-dash button.px-site-btn.is-warn:not(:disabled):hover {
+  color: var(--amber);
+  background: var(--cream);
+}
+
+.px-dash button.px-site-btn.is-bad,
+.px-dash button.px-site-btn.is-bad:not(:disabled):hover {
+  color: var(--red);
+  background: var(--rose);
+}
+
+.px-dash button.px-site-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+/* --- 6. Bottom Right: Exit IP Info --- */
+.px-ip-country {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.px-ip-flag {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.px-ip-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 14px;
+  font-size: 12.5px;
+}
+
+.px-ip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--fg-2);
+}
+
+.px-ip-row > span:first-child {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.px-ip-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.px-dash button.px-ip-eye {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  min-height: 22px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.px-dash button.px-ip-eye:not(:disabled):hover {
+  color: var(--fg);
+  background: var(--subtle);
+  border-color: transparent;
+}
+
+.px-dash button.px-ip-eye svg {
+  width: 13px;
+  height: 13px;
+}
+
+.px-ip-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  padding-top: 8px;
+  border-top: 0.5px solid var(--edge);
+}
+
+/* --- Management Section & Subscription Quota --- */
+/* 代理页头部当前状态说明文字 */
+.px-meta-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.px-status-name {
+  font-size: 13px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.px-status-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.px-sub-quota {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+  min-width: 170px;
+}
+
+.px-sub-quota-text {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.px-sub-quota-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--subtle);
+  overflow: hidden;
+}
+
+.px-sub-quota-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--solid);
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 960px) {
+  .px-grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .px-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .px-site-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .px-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+  .px-ip-grid {
+    grid-template-columns: 1fr;
+  }
+  .px-overview-stats {
+    grid-template-columns: 1fr;
+  }
+}

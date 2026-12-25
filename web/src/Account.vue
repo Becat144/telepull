@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ask } from './confirm'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowLeft, Check, Crown, Gauge, Globe, LogOut, QrCode, RefreshCw, Smartphone, Zap } from 'lucide-vue-next'
+import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Crown, Gauge, Globe, LogOut, QrCode, RefreshCw, Smartphone, Zap } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
-import { api, bytes, connected, dashboard, duration, notify, onPush, post, refresh, repeat, run, when } from './api'
+import { api, bytes, connected, dashboard, duration, notify, onPush, post, refresh, refreshProfiles, repeat, run, when } from './api'
 import { proxyModeLabel, proxyStateMeta } from './proxyApi'
 import ProxyForm from './Proxy.vue'
 import QR from './QR.vue'
@@ -31,6 +31,8 @@ const stats = computed(() => telegram.value?.stats)
 const ns = ref<'control' | 'download'>('control')
 const busy = ref(false)
 const active = ref(false)
+const reconnecting = ref(false)
+let disconnectTimer: number | undefined
 const waiting = ref('')
 const input = ref('')
 const qr = ref('')
@@ -49,6 +51,11 @@ const displayTitle = computed(() => {
 const avatarChar = computed(() => (displayTitle.value.trim()[0] || 'T').toUpperCase())
 
 function clear() {
+  if (disconnectTimer) {
+    window.clearTimeout(disconnectTimer)
+    disconnectTimer = undefined
+  }
+  reconnecting.value = false
   active.value = false
   input.value = qr.value = waiting.value = ''
   accounts.value = []
@@ -67,11 +74,35 @@ repeat(() => {
 }, 1000)
 watch(connected, online => {
   if (!online && active.value) {
-    void cancel()
-    notify('实时连接已断开，请在恢复后重新登录', true)
+    if (!disconnectTimer) {
+      reconnecting.value = true
+      notify('实时连接短暂断开，正在 20 秒内自动重连并恢复登录…')
+      disconnectTimer = window.setTimeout(() => {
+        disconnectTimer = undefined
+        if (!connected.value && active.value) {
+          void cancel()
+          notify('实时连接超时未恢复，请重新发起登录', true)
+        }
+      }, 20000)
+    }
+  } else if (online) {
+    if (disconnectTimer) {
+      window.clearTimeout(disconnectTimer)
+      disconnectTimer = undefined
+    }
+    if (reconnecting.value) {
+      reconnecting.value = false
+      notify('实时连接已恢复，登录状态已继续')
+    }
   }
 })
-onBeforeUnmount(() => { if (dashboard.value) void cancel() })
+onBeforeUnmount(() => {
+  if (disconnectTimer) {
+    window.clearTimeout(disconnectTimer)
+    disconnectTimer = undefined
+  }
+  if (dashboard.value) void cancel()
+})
 onPush(({ type, data }) => {
   if (!active.value || !type.startsWith('login_')) return
   qr.value = input.value = waiting.value = ''
@@ -86,7 +117,7 @@ onPush(({ type, data }) => {
   if (type === 'login_done') {
     clear()
     void run(async () => {
-      await refresh()
+      await Promise.all([refresh(), refreshProfiles()])
       if (props.wizard && telegram.value?.online) {
         emit('finish')
       } else {
@@ -102,6 +133,10 @@ onPush(({ type, data }) => {
 
 async function start(method: string, targetNS: 'control' | 'download' = ns.value) {
   if (busy.value || !connected.value || active.value) return
+  if (targetNS === 'download' && (dashboard.value?.counts?.downloading || 0) > 0) {
+    const ok = await ask(`当前有 ${dashboard.value?.counts?.downloading} 个任务正在下载，授权专用下载通道将暂停并重新调度活跃传输，确定继续？`)
+    if (!ok) return
+  }
   ns.value = targetNS
   let body: unknown = { namespace: ns.value }
   if (method === 'desktop') {
@@ -142,19 +177,6 @@ async function refreshProfileInfo() {
   busy.value = false
 }
 
-async function applyPreset(preset: 'steady' | 'balanced' | 'premium', markPremium?: boolean) {
-  if (busy.value) return
-  busy.value = true
-  await run(async () => {
-    const body: Record<string, unknown> = { preset }
-    if (markPremium !== undefined) body.is_premium = markPremium
-    const res = await api<{ limit: number; threads: number }>('telegram/profile/premium', 'PUT', body)
-    await refresh()
-    notify(`已应用性能档位：同时下载 ${res.limit} · 单文件 ${res.threads} 线程`)
-  })
-  busy.value = false
-}
-
 async function togglePremiumMark() {
   if (busy.value) return
   const next = !profile.value?.is_premium
@@ -188,29 +210,30 @@ async function logout(namespace: 'control' | 'download') {
   await run(async () => {
     await post('telegram/logout', { namespace })
     ns.value = 'control'
-    await refresh()
+    await Promise.all([refresh(), refreshProfiles()])
   }, '会话已安全退出')
   busy.value = false
 }
 </script>
 <template>
-  <div v-if="wizard" class="steps">
-    <span :class="{ active: step === 1 }"><b><Check v-if="step === 2" /><template v-else>1</template></b> 网络连接</span>
-    <span :class="{ active: step === 2 }"><b>2</b> 登录 Telegram（仅需一次）</span>
-  </div>
-  <ProxyForm v-if="step === 1" wizard @next="step = 2" />
-  <template v-else-if="telegram">
+  <div :class="wizard ? 'account-root' : 'account-root stack'">
+    <div v-if="wizard" class="steps">
+      <span :class="{ active: step === 1 }"><b><Check v-if="step === 2" /><template v-else>1</template></b> 网络连接</span>
+      <span :class="{ active: step === 2 }"><b>2</b> 登录 Telegram（仅需一次）</span>
+    </div>
+    <ProxyForm v-if="step === 1" wizard @next="step = 2" />
+    <template v-else-if="telegram">
     <!-- 已登录主账号画像卡片 -->
     <div v-if="telegram.online" class="profile-card stack">
-      <div class="row split" style="flex-wrap:wrap;gap:12px">
-        <div class="row" style="gap:12px">
+      <div class="row split gap-12">
+        <div class="row gap-12">
           <span class="avatar-badge">{{ avatarChar }}</span>
           <div>
-            <div class="row" style="gap:8px;flex-wrap:wrap">
-              <strong style="font-size:15.5px">{{ displayTitle }}</strong>
-              <span v-if="profile?.is_premium" class="pill vip"><Crown style="width:13px;height:13px" />Premium 会员</span>
+            <div class="row gap-8">
+              <strong class="profile-title">{{ displayTitle }}</strong>
+              <span v-if="profile?.is_premium" class="pill vip"><Crown />Premium 会员</span>
               <span class="pill completed">在线</span>
-              <span v-if="telegram.dual_session && telegram.download_online" class="pill downloading"><Zap style="width:12px;height:12px" />双通道并发</span>
+              <span v-if="telegram.dual_session && telegram.download_online" class="pill downloading"><Zap />双通道并发</span>
             </div>
             <small class="mono">
               <template v-if="profile?.username">@{{ profile.username }} · </template>
@@ -219,12 +242,12 @@ async function logout(namespace: 'control' | 'download') {
             </small>
           </div>
         </div>
-        <div class="row" style="gap:8px">
+        <div class="row gap-8">
           <button v-if="profile?.premium_source !== 'auto'" type="button" :disabled="busy || active" @click="togglePremiumMark">
             <Crown />{{ profile?.is_premium ? '取消会员标记' : '我已开通会员' }}
           </button>
           <button type="button" :disabled="busy || active" @click="refreshProfileInfo"><RefreshCw />同步资料</button>
-          <button type="button" class="btn-danger danger" :disabled="busy || active" @click="logout('control')"><LogOut />退出账号</button>
+          <button type="button" class="btn-danger" :disabled="busy || active" @click="logout('control')"><LogOut />退出账号</button>
         </div>
       </div>
 
@@ -248,21 +271,18 @@ async function logout(namespace: 'control' | 'download') {
         </div>
       </div>
 
-      <small v-if="profile?.dc_region" class="muted">
-        数据中心与节点建议：<strong>{{ profile.dc_region }}</strong>
-      </small>
-
-      <div v-if="!wizard" class="rule-card stack tight">
-        <div class="row split" style="flex-wrap:wrap;gap:8px">
-          <span class="heading-with-icon"><Gauge /><strong>一键传输并发档位</strong> <small style="display:inline">（根据账号会员权益与节点带宽一键调优）</small></span>
-        </div>
-        <div class="row" style="gap:8px;flex-wrap:wrap">
-          <button type="button" :disabled="busy" @click="applyPreset('steady')">稳健档 · 2并发×4线程（普通号推荐）</button>
-          <button type="button" :disabled="busy" @click="applyPreset('balanced')">均衡档 · 2并发×8线程</button>
-          <button type="button" class="primary" :disabled="busy" @click="applyPreset('premium', true)">
-            <Crown />会员高速档 · 4并发×12线程（Premium 推荐）
-          </button>
-        </div>
+      <div v-if="!wizard" class="row split gap-8">
+        <small class="muted">
+          <template v-if="profile?.dc_region">
+            数据中心与节点建议：<strong>{{ profile.dc_region }}</strong>
+          </template>
+          <template v-else>
+            可按账号会员权益与节点带宽一键切换稳健 / 均衡 / 会员高速档。
+          </template>
+        </small>
+        <RouterLink class="link" to="/settings/download">
+          <Gauge />调整下载速度档位<ArrowUpRight />
+        </RouterLink>
       </div>
     </div>
 
@@ -270,15 +290,15 @@ async function logout(namespace: 'control' | 'download') {
       <strong>尚未连接 Telegram 账号</strong>
       <small>只需扫码或手机号登录 1 次即可完成所有频道监听、历史扫描与自动归档，无需申请任何开发者 API 凭证。</small>
       <div class="proxy-inline-summary">
-        <div class="row" style="gap:8px;flex-wrap:wrap">
-          <Globe style="color:var(--blue)" />
+        <div class="row gap-8">
+          <Globe class="text-blue" />
           <span>当前出站代理：<strong>{{ proxyModeText }}</strong></span>
           <span class="pill" :class="proxyBadge.pillClass">{{ proxyBadge.label }}</span>
         </div>
         <button
           type="button"
           class="plain link"
-          @click="wizard ? (step = 1) : router.push('/settings/proxy')"
+          @click="wizard ? (step = 1) : router.push('/connect/proxy')"
         >
           {{ wizard ? '调整网络设置' : '前往代理设置' }}
         </button>
@@ -299,7 +319,7 @@ async function logout(namespace: 'control' | 'download') {
         </div>
         <template v-if="qr">
           <div class="qr-frame"><QR :value="qr" /></div>
-          <p class="muted" style="text-align:center">打开手机 Telegram，前往「设置 → 设备 → 连接桌面设备」扫码确认。</p>
+          <p class="muted text-center">打开手机 Telegram，前往「设置 → 设备 → 连接桌面设备」扫码确认。</p>
         </template>
         <TwoFactor v-else-if="waiting === 'password'" :remaining :busy @cancel="cancel" @submit="input = $event; respond()" />
         <form v-else-if="waiting" class="stack" @submit.prevent="respond">
@@ -334,15 +354,19 @@ async function logout(namespace: 'control' | 'download') {
     </template>
 
     <!-- 高级可选折叠区：为什么有双通道，按需开启，绝不在首次引导打扰 -->
-    <details v-if="!wizard && telegram.online" :open="telegram.dual_session || ns === 'download'">
-      <summary class="row split" style="cursor:pointer">
+    <details v-if="!wizard && telegram.online" class="disclosure-inline" :open="telegram.dual_session || ns === 'download'">
+      <summary>
         <span class="heading-with-icon">
           <Zap /><strong>进阶可选 · 并发加速通道（边下大文件边实时同步）</strong>
-          <span v-if="telegram.dual_session && telegram.download_online" class="pill completed">已启用</span>
-          <span v-else class="pill">当前单通道够用</span>
+        </span>
+        <span class="summary-meta">
+          <span class="pill" :class="telegram.dual_session && telegram.download_online ? 'completed' : ''">
+            {{ telegram.dual_session && telegram.download_online ? '已启用' : '当前单通道够用' }}
+          </span>
+          <ChevronDown class="disclosure-chevron" />
         </span>
       </summary>
-      <div class="stack" style="margin-top:12px">
+      <div class="stack">
         <small>
           <strong>为什么有这个选项？</strong> 默认登录 1 次（单通道）即可正常跑完所有监听和下载。但由于底层引擎单会话文件锁限制，正在下载数 GB 大视频期间，“刷新对话 / 定时检查新消息 / 历史扫描”会排队等待当前文件下完。使用<strong>同一个 Telegram 账号</strong>额外授权一个专用下载通道后，查消息与下载大文件彻底分离、零阻塞并行。
         </small>
@@ -352,12 +376,12 @@ async function logout(namespace: 'control' | 'download') {
             <strong>专用下载通道状态</strong>
             <small>{{ telegram.download_online ? '已就绪（与主账号一致）' : '尚未授权专用下载通道' }}</small>
           </div>
-          <div class="row" style="gap:10px">
+          <div class="row gap-10">
             <template v-if="telegram.download_online">
-              <label class="row" style="gap:8px;cursor:pointer">
+              <div class="row gap-8">
                 <span>启用边下边扫</span>
                 <button role="switch" type="button" :aria-checked="telegram.dual_session" aria-label="启用并发加速通道" class="switch" :disabled="active || busy" @click="toggleDual" />
-              </label>
+              </div>
               <button type="button" class="plain danger" :disabled="busy || active" @click="logout('download')"><LogOut />移除此通道</button>
             </template>
             <template v-else>
@@ -369,6 +393,13 @@ async function logout(namespace: 'control' | 'download') {
       </div>
     </details>
 
-    <button v-if="wizard && !active" type="button" class="plain" @click="step = 1"><ArrowLeft />返回网络设置</button>
-  </template>
+    <button v-if="wizard && !active" type="button" class="plain push-left" @click="step = 1"><ArrowLeft />返回网络设置</button>
+    </template>
+  </div>
 </template>
+
+<style scoped>
+.account-root { min-width: 0 }
+.profile-title { font-size: 15.5px }
+.text-blue { color: var(--blue) }
+</style>

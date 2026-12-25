@@ -13,11 +13,14 @@ import (
 )
 
 type Store struct {
+	group *DownloadGroup
 	queries
 	writer, reader *sqlx.DB
 }
 
 type Tx struct {
+	owner       *Store
+	groupLocked bool
 	queries
 	db          *sqlx.Tx
 	originalIDs map[*int64]int64
@@ -72,9 +75,12 @@ func (s *Store) Write(ctx context.Context, fn func(*Tx) error) error {
 	if err != nil {
 		return err
 	}
-	tx := &Tx{queries: queries{db}, db: db, originalIDs: make(map[*int64]int64)}
+	tx := &Tx{owner: s, queries: queries{db}, db: db, originalIDs: make(map[*int64]int64)}
 	committed := false
 	defer func() {
+		if tx.groupLocked {
+			defer s.group.mu.Unlock()
+		}
 		if !committed {
 			db.Rollback()
 			// 回滚时同步恢复调用方对象，避免重试误更新复用该主键的其他行。
@@ -102,4 +108,11 @@ func (s *Store) Checkpoint() error {
 	return nil
 }
 
-func (s *Store) Close() error { return errors.Join(s.reader.Close(), s.writer.Close()) }
+func (s *Store) Close() error {
+	if g := s.group; g != nil {
+		g.mu.Lock()
+		delete(g.members, s)
+		g.mu.Unlock()
+	}
+	return errors.Join(s.reader.Close(), s.writer.Close())
+}

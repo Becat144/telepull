@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { Activity, Check, ChevronDown, KeyRound, Search, Server, Trash2 } from 'lucide-vue-next'
+import { Activity, Check, ChevronDown, KeyRound, Search, Server, Trash2, Zap } from 'lucide-vue-next'
 import { ask } from './confirm'
 import { refresh, run, when } from './api'
 import type { ProxyNodeItem, ProxyNodeTestResult, ProxyStatus, ProxySubscriptionView } from './models'
@@ -13,18 +13,22 @@ const props = defineProps<{
   loading: boolean
   locked: boolean
   missing: boolean
+  externalResults?: Record<string, ProxyNodeTestResult>
 }>()
 const emit = defineEmits<{
   refresh: [revision: number]
   recheck: []
   updated: [status: ProxyStatus]
   busy: [value: boolean]
+  tested: [nodeId: string, result: ProxyNodeTestResult]
 }>()
 
 const keyword = ref('')
 const subFilter = ref('all')
 const switchingId = ref('')
 const testingId = ref('')
+const batchTesting = ref(false)
+const batchProgress = ref({ done: 0, total: 0 })
 const expandedId = ref('')
 const results = reactive<Record<string, ProxyNodeTestResult>>({})
 const sources = computed(() => new Map(props.subscriptions.map(s => [s.id, s.name])))
@@ -46,6 +50,12 @@ watch(() => props.nodes, nodes => {
     if (!ids.has(id)) delete results[id]
   }
 })
+watch(() => props.externalResults, ext => {
+  if (!ext) return
+  for (const [id, res] of Object.entries(ext)) {
+    results[id] = res
+  }
+}, { deep: true, immediate: true })
 
 const filtered = computed(() => {
   const q = keyword.value.trim().toLowerCase()
@@ -71,16 +81,42 @@ function healthy(result: ProxyNodeTestResult) {
 }
 
 async function handleTest(node: ProxyNodeItem) {
-  if (testingId.value || props.locked) return
+  if (testingId.value || batchTesting.value || props.locked) return
   testingId.value = node.id
   delete results[node.id]
   expandedId.value = ''
   await run(async () => {
     const result = await testProxyNode(node.id)
     results[node.id] = result
+    emit('tested', node.id, result)
     if (!healthy(result)) expandedId.value = node.id
   })
   testingId.value = ''
+}
+
+async function handleBatchTest() {
+  if (batchTesting.value || testingId.value || props.locked || props.missing || !filtered.value.length) return
+  const queue = [...filtered.value]
+  batchTesting.value = true
+  batchProgress.value = { done: 0, total: queue.length }
+  const concurrency = 3
+  const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+    while (queue.length > 0) {
+      const node = queue.shift()
+      if (!node) break
+      try {
+        const result = await testProxyNode(node.id)
+        results[node.id] = result
+        emit('tested', node.id, result)
+      } catch {
+        // 单节点异常不中断批量测活
+      } finally {
+        batchProgress.value.done++
+      }
+    }
+  })
+  await Promise.all(workers)
+  batchTesting.value = false
 }
 
 async function handleSelect(node: ProxyNodeItem) {
@@ -120,16 +156,27 @@ async function handleDelete(node: ProxyNodeItem) {
         <option value="manual">手动导入</option>
         <option v-for="sub in subscriptions" :key="sub.id" :value="sub.id">{{ sub.name }}</option>
       </select>
+      <button
+        type="button" class="plain" :disabled="locked || missing || batchTesting || !!testingId || !filtered.length"
+        @click="handleBatchTest"
+      >
+        <Zap />{{ batchTesting ? `测活中 (${batchProgress.done}/${batchProgress.total})` : '批量测活' }}
+      </button>
       <small v-if="keyword || subFilter !== 'all'" role="status">匹配 {{ filtered.length }} 个节点</small>
     </div>
-    <div v-if="loading && !nodes.length" class="proxy-empty" role="status">正在加载节点…</div>
+    <div v-if="loading && !nodes.length" class="proxy-empty" role="status">
+      <Server />
+      <strong>正在加载节点…</strong>
+    </div>
     <div v-else-if="!nodes.length" class="proxy-empty">
       <Server />
       <strong>添加订阅或导入节点</strong>
       <small>有网站链接可添加 HTTP / HTTPS 订阅，支持 Mihomo / Clash YAML 和 Base64。<br>已有分享链接或配置内容可直接导入，再测试并启用节点。</small>
     </div>
     <div v-else-if="!filtered.length" class="proxy-empty">
-      没有匹配的节点
+      <Search />
+      <strong>没有匹配的节点</strong>
+      <small>试试调整搜索关键词或来源筛选条件。</small>
       <button type="button" class="link" @click="showSource('all')">清除筛选</button>
     </div>
 
@@ -178,7 +225,7 @@ async function handleDelete(node: ProxyNodeItem) {
             {{ switchingId === node.id ? '启用中…' : currentId && currentId !== node.id ? '切换' : '启用' }}
           </button>
           <button
-            type="button" class="icon btn-danger" :disabled="locked || node.id === currentId || node.id === testingId"
+            type="button" class="icon danger" :disabled="locked || node.id === currentId || node.id === testingId"
             :title="node.id === currentId ? '请先切换节点或连接方式' : '删除节点'"
             :aria-label="`删除节点 ${node.name}`" @click="handleDelete(node)"
           ><Trash2 /></button>

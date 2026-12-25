@@ -317,3 +317,24 @@ func TestParseSubscriptionAndMergePreservesActiveRemoved(t *testing.T) {
 		t.Fatalf("active removed snapshot not preserved: %+v", merged)
 	}
 }
+
+func TestParseSubscriptionUserInfo(t *testing.T) {
+	if got := ParseSubscriptionUserInfo(""); got != nil {
+		t.Fatalf("expected nil for empty header, got %+v", got)
+	}
+	if got := ParseSubscriptionUserInfo("foo=bar; baz=qux"); got != nil {
+		t.Fatalf("expected nil for unrecognized fields, got %+v", got)
+	}
+	got := ParseSubscriptionUserInfo("upload=1048576; download=35326124032; total=3221225472000; expire=1826668800")
+	if got == nil {
+		t.Fatal("expected parsed user info")
+	}
+	if got.Upload != 1048576 || got.Download != 35326124032 || got.Total != 3221225472000 || got.Expire != 1826668800 {
+		t.Fatalf("unexpected user info: %+v", got)
+	}
+	// Case-insensitive and partial fields
+	got2 := ParseSubscriptionUserInfo("UPLOAD=0; Download=2048; Total=1e6")
+	if got2 == nil || got2.Upload != 0 || got2.Download != 2048 || got2.Total != 1000000 || got2.Expire != 0 {
+		t.Fatalf("unexpected partial user info: %+v", got2)
+	}
+}

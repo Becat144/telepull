@@ -140,9 +140,9 @@ func TestVolumeAndCollisionBudget(t *testing.T) {
 	f = setup(t, 2)
 	f.Hooks.Space = func(p string) (Volume, error) {
 		if p == f.tmp {
-			return Volume{1, 1 << 40}, nil
+			return Volume{ID: 1, Free: 1 << 40}, nil
 		}
-		return Volume{2, f.Reserve + mediaAllowance + 1024}, nil
+		return Volume{ID: 2, Free: f.Reserve + mediaAllowance + 1024}, nil
 	}
 	r, e = f.claim(ctx)
 	must(t, e)

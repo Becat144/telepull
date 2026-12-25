@@ -3,14 +3,17 @@ import { reactive, ref, useId } from 'vue'
 import { Eye, EyeOff, RefreshCw, Rss, Trash2, X } from 'lucide-vue-next'
 import Drawer from './Drawer.vue'
 import { ask } from './confirm'
-import { notify, run, when } from './api'
+import { bytes, notify, percent, run, when } from './api'
 import type {
-  ProxyCreateSubscriptionResponse, ProxyFetchChannel, ProxyRefreshSubscriptionResponse, ProxySubscriptionView,
+  ProxyCreateSubscriptionResponse, ProxyFetchChannel, ProxyRefreshSubscriptionResponse,
 } from './models'
-import { createProxySubscription, deleteProxySubscription, fetchChannelLabel, refreshProxySubscription } from './proxyApi'
+import {
+  createProxySubscription, deleteProxySubscription, fetchChannelLabel, formatExpireDate, refreshProxySubscription,
+  type ProxySubscriptionItem,
+} from './proxyApi'
 
 const props = defineProps<{
-  subscriptions: ProxySubscriptionView[]
+  subscriptions: ProxySubscriptionItem[]
   visible: boolean
   loading: boolean
   locked: boolean
@@ -37,7 +40,7 @@ const rowChannels = reactive<Record<string, ProxyFetchChannel>>({})
 const channels = ['auto', 'direct', 'proxy'] as const
 const feedback = ref<ProxyCreateSubscriptionResponse | ProxyRefreshSubscriptionResponse>()
 
-function getRowChannel(sub: ProxySubscriptionView): ProxyFetchChannel {
+function getRowChannel(sub: ProxySubscriptionItem): ProxyFetchChannel {
   if (rowChannels[sub.id]) return rowChannels[sub.id]
   if (sub.fetch_mode === 'current_proxy' || sub.fetch_mode === 'proxy') return 'proxy'
   return sub.fetch_mode === 'direct' ? 'direct' : 'auto'
@@ -80,7 +83,7 @@ async function handleCreate() {
   creating.value = false
 }
 
-async function handleRefresh(sub: ProxySubscriptionView) {
+async function handleRefresh(sub: ProxySubscriptionItem) {
   if (props.locked) return
   refreshing.value = sub.id
   emit('busy', true)
@@ -96,7 +99,7 @@ async function handleRefresh(sub: ProxySubscriptionView) {
   emit('busy', false)
 }
 
-async function handleDelete(sub: ProxySubscriptionView) {
+async function handleDelete(sub: ProxySubscriptionItem) {
   if (props.locked || sub.id === props.activeSource) return
   if (!await ask(`确定删除订阅「${sub.name}」？关联的 ${sub.node_count} 个同步节点将一并移除。`)) return
   emit('busy', true)
@@ -183,7 +186,9 @@ async function handleDelete(sub: ProxySubscriptionView) {
         </div>
       </details>
     </div>
-    <div v-if="loading && !subscriptions.length" class="proxy-empty" role="status">正在加载订阅…</div>
+    <div v-if="loading && !subscriptions.length" class="proxy-empty" role="status">
+      <Rss /><strong>正在加载订阅…</strong>
+    </div>
     <div v-else-if="!subscriptions.length" class="proxy-empty">
       <Rss /><strong>尚未添加订阅</strong>
       <small>使用 HTTP / HTTPS 链接同步 Mihomo / Clash YAML 或 Base64 节点列表。</small>
@@ -204,6 +209,15 @@ async function handleDelete(sub: ProxySubscriptionView) {
           <small>成功 {{ when(sub.last_success_at) }}</small>
           <small v-if="sub.last_attempt_at && sub.last_attempt_at !== sub.last_success_at">尝试 {{ when(sub.last_attempt_at) }}</small>
           <small v-if="sub.last_error_code" class="danger">{{ sub.last_error_code }}</small>
+          <div v-if="sub.user_info" class="px-sub-quota">
+            <div class="px-sub-quota-text">
+              <span>已用 {{ bytes((sub.user_info.upload || 0) + (sub.user_info.download || 0)) }}<template v-if="sub.user_info.total > 0"> / {{ bytes(sub.user_info.total) }}</template></span>
+              <span v-if="sub.user_info.expire">{{ formatExpireDate(sub.user_info.expire) }}</span>
+            </div>
+            <div v-if="sub.user_info.total > 0" class="px-sub-quota-bar">
+              <i :style="{ width: percent((sub.user_info.upload || 0) + (sub.user_info.download || 0), sub.user_info.total) + '%' }" />
+            </div>
+          </div>
         </div>
         <div class="proxy-actions">
           <select
@@ -216,7 +230,7 @@ async function handleDelete(sub: ProxySubscriptionView) {
             <RefreshCw :class="{ 'proxy-spin': refreshing === sub.id }" />{{ refreshing === sub.id ? '同步中' : '同步' }}
           </button>
           <button
-            type="button" class="icon btn-danger" :disabled="locked || activeSource === sub.id"
+            type="button" class="icon danger" :disabled="locked || activeSource === sub.id"
             :aria-label="`删除订阅 ${sub.name}`" :title="activeSource === sub.id ? '请先切换节点或连接方式' : '删除订阅及其同步节点'"
             @click="handleDelete(sub)"
           ><Trash2 /></button>

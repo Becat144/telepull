@@ -126,7 +126,7 @@ async function submit(activateAfter: boolean) {
             导入结果
           </strong>
         </div>
-        <div class="row" style="gap:8px">
+        <div class="row gap-8">
           <span class="pill completed">成功导入 {{ result.imported }}</span>
           <span class="pill debug">重复跳过 {{ result.duplicates }}</span>
           <span class="pill" :class="result.rejected > 0 ? 'failed' : 'debug'">拒绝 {{ result.rejected }}</span>
@@ -144,10 +144,10 @@ async function submit(activateAfter: boolean) {
 
     <template #footer>
       <button type="button" :disabled="busy" @click="handleClose">{{ result ? '完成' : '取消' }}</button>
-      <button type="button" class="primary" :disabled="busy || !content.trim()" @click="submit(false)">
+      <button type="button" :class="{ primary: !available }" :disabled="busy || !content.trim()" @click="submit(false)">
         <Upload />{{ busy ? '导入中…' : '导入' }}
       </button>
-      <button v-if="available" type="button" :disabled="busy || !content.trim()" @click="submit(true)">
+      <button v-if="available" type="button" class="primary" :disabled="busy || !content.trim()" @click="submit(true)">
         {{ busy ? '处理中…' : '导入并启用' }}
       </button>
     </template>

@@ -16,11 +16,15 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
-type Volume struct{ ID, Free uint64 }
+type Volume struct {
+	ID, Free     uint64
+	UnknownQuota bool
+}
 
 const mediaAllowance = 50 << 20
 
 type Hooks struct {
+	Mount                     func(string) (string, error)
 	Space                     func(string) (Volume, error)
 	Sync                      func(string, bool) error
 	Publish                   func(string, string) error
@@ -33,6 +37,23 @@ func linkMove(from, to string) error {
 		return e
 	}
 	return os.Remove(from)
+}
+
+func statRenameMove(from, to string) error {
+	if _, e := os.Lstat(to); e == nil {
+		return os.ErrExist
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	return os.Rename(from, to)
+}
+
+func isLinkUnsupported(err error) bool {
+	return errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EPERM)
+}
+
+func isSyncUnsupported(err error) bool {
+	return errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EBADF)
 }
 
 func noReplace(from, to string) error {
@@ -89,10 +110,17 @@ func (d *Downloader) sync(p string, dir bool) error {
 		return syncDir(p)
 	}
 	f, e := os.OpenFile(p, os.O_RDWR, 0)
+	if e != nil && (errors.Is(e, os.ErrPermission) || isSyncUnsupported(e)) {
+		f, e = os.Open(p)
+	}
 	if e != nil {
 		return e
 	}
-	return errors.Join(f.Sync(), f.Close())
+	syncErr := f.Sync()
+	if isSyncUnsupported(syncErr) {
+		syncErr = nil
+	}
+	return errors.Join(syncErr, f.Close())
 }
 
 func (d *Downloader) rename(from, to string) error {
@@ -116,6 +144,11 @@ func (d *Downloader) targetDir(ctx context.Context, dir string) (Volume, error) 
 	if e != nil {
 		return Volume{}, e
 	}
+	probe := d.probeMount
+	mount, e := probe(root)
+	if e != nil {
+		return Volume{}, e
+	}
 	v, e := d.volume(root)
 	if e != nil {
 		return v, e
@@ -123,7 +156,13 @@ func (d *Downloader) targetDir(ctx context.Context, dir string) (Volume, error) 
 	key := "storage_volume:" + root
 	prev, e := d.DB.Setting(key)
 	id := strconv.FormatUint(v.ID, 10)
-	if e == nil && prev.Value != id {
+	// 已绑定的远程挂载按稳定来源识别，允许同一挂载重新连接后设备号变化。
+	legacy := id
+	if mount != "" {
+		id = "mount:" + mount
+	}
+	upgrade := e == nil && mount != "" && prev.Value == legacy
+	if e == nil && prev.Value != id && !upgrade {
 		return v, errors.New("目标存储卷身份不匹配")
 	}
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
@@ -132,9 +171,15 @@ func (d *Downloader) targetDir(ctx context.Context, dir string) (Volume, error) 
 	if err := config.ProbeWritable(root, d.Roots); err != nil {
 		return v, err
 	}
-	if errors.Is(e, sql.ErrNoRows) {
+	if now, err := probe(root); err != nil || now != mount {
+		return v, errors.New("挂载状态变化，已停止写入")
+	}
+	if errors.Is(e, sql.ErrNoRows) || upgrade {
 		e = d.DB.Write(ctx, func(tx *store.Tx) error {
 			if current, err := tx.Setting(key); err == nil {
+				if upgrade && current.Value == legacy {
+					return tx.SaveSetting(store.Setting{Key: key, Value: id})
+				}
 				if current.Value != id {
 					return errors.New("存储卷已切换")
 				}
@@ -149,6 +194,9 @@ func (d *Downloader) targetDir(ctx context.Context, dir string) (Volume, error) 
 }
 
 func (d *Downloader) enough(v Volume, n uint64) bool {
+	if v.UnknownQuota {
+		return true
+	}
 	return v.Free >= d.Reserve && v.Free-d.Reserve >= mediaAllowance && v.Free-d.Reserve-mediaAllowance >= n
 }
 
@@ -216,11 +264,19 @@ func (d *Downloader) copyStage(a store.Task, src string) (err error) {
 		copyFn = io.Copy
 	}
 	n, e := copyFn(out, f)
+	if e == nil && d.Hooks.Sync == nil {
+		if syncErr := out.Sync(); !isSyncUnsupported(syncErr) {
+			e = syncErr
+		}
+	}
 	if e = errors.Join(e, out.Close()); e != nil {
 		return e
 	}
 	if n != a.VerifiedSize {
 		return io.ErrShortWrite
 	}
-	return d.sync(a.StagingPath, false)
+	if d.Hooks.Sync != nil {
+		return d.sync(a.StagingPath, false)
+	}
+	return nil
 }

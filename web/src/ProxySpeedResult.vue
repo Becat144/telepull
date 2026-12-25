@@ -9,7 +9,7 @@ defineEmits<{ close: [] }>()
 </script>
 <template>
   <div class="proxy-result" role="status">
-    <div class="row">
+    <div class="row wrap">
       <strong class="heading-with-icon"><Gauge />{{ title }}</strong>
       <strong v-if="result.speed_bps > 0">{{ bytes(result.speed_bps) }}/s · {{ mbps(result.speed_bps) }} Mbps</strong>
       <span :class="result.dc_ok ? 'good' : 'danger'">Telegram {{ result.dc_ok ? result.rtt_ms + ' ms' : '未连通' }}</span>

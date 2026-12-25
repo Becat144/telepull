@@ -67,6 +67,7 @@ func New(cfg config.Config, proxyURL string) (*Adapter, error) {
 	}
 	cfg.TDLBin = bin
 	cfg.PkgVar = filepath.Clean(cfg.PkgVar)
+	cleanStreamCaches(cfg.PkgVar)
 	return &Adapter{cfg: cfg, proxy: proxyURL}, nil
 }
 
@@ -197,6 +198,7 @@ func (w *output) Write(p []byte) (int, error) {
 }
 
 type invocation struct {
+	runCmd func(*exec.Cmd) error
 	login  *loginSession
 	failed map[string]bool
 }
@@ -268,6 +270,10 @@ func (a *Adapter) execute(ctx context.Context, ns, proxy string, opt *invocation
 	go func() {
 		if out.login != nil {
 			end <- runInteractive(cmd, out.login, out)
+			return
+		}
+		if opt != nil && opt.runCmd != nil {
+			end <- opt.runCmd(cmd)
 			return
 		}
 		end <- cmd.Run()

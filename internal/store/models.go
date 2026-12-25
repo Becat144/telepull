@@ -98,6 +98,9 @@ type Batch struct {
 }
 
 type Task struct {
+	// 列表查询附带的目标信息，不写入任务表，也不直接暴露网盘绑定。
+	SourceTargetDir    string  `db:"source_target_dir" json:"-"`
+	BoundDriveID       *string `db:"bound_drive_id" json:"-"`
 	ID                 int64   `db:"id" json:"id"`
 	AccountID          int64   `db:"account_id" json:"account_id"`
 	SourceID           int64   `db:"source_id" json:"source_id"`
@@ -136,9 +139,14 @@ type Task struct {
 	ErrorMsg           string  `db:"error_msg" json:"error_msg"`
 	NFOGenerated       bool    `db:"nfo_generated" json:"nfo_generated"`
 	PosterGenerated    bool    `db:"poster_generated" json:"poster_generated"`
+	AssetWarning       string  `db:"asset_warning" json:"asset_warning"`
+	MediaRefreshState  string  `db:"media_refresh_state" json:"media_refresh_state"`
+	MediaRefreshError  string  `db:"media_refresh_error" json:"media_refresh_error"`
+	MediaRefreshedAt   *int64  `db:"media_refreshed_at" json:"media_refreshed_at"`
 	Priority           int64   `db:"priority" json:"priority"`
 	RedownloadStrategy string  `db:"redownload_strategy" json:"redownload_strategy"`
 	ReplacesTaskID     *int64  `db:"replaces_task_id" json:"replaces_task_id"`
+	SupersededByTaskID *int64  `db:"superseded_by_task_id" json:"superseded_by_task_id"`
 	MatchedRuleName    string  `db:"matched_rule_name" json:"matched_rule_name"`
 	MatchedTagsJSON    string  `db:"matched_tags_json" json:"matched_tags_json"`
 	ResolvedTargetDir  string  `db:"resolved_target_dir" json:"resolved_target_dir"`
@@ -194,4 +202,17 @@ type AuditLog struct {
 	Message    string `db:"message" json:"message"`
 	DetailJSON string `db:"detail_json" json:"detail_json"`
 	CreatedAt  int64  `db:"created_at" json:"created_at"`
+}
+
+type MediaRefreshJob struct {
+	ID          int64  `db:"id" json:"id"`
+	TaskIDsJSON string `db:"task_ids_json" json:"task_ids_json"`
+	ItemsJSON   string `db:"items_json" json:"items_json"`
+	TargetURL   string `db:"target_url" json:"target_url"`
+	Status      string `db:"status" json:"status"`
+	Attempts    int    `db:"attempts" json:"attempts"`
+	NextRetryAt int64  `db:"next_retry_at" json:"next_retry_at"`
+	LastError   string `db:"last_error" json:"last_error"`
+	CreatedAt   int64  `db:"created_at" json:"created_at"`
+	UpdatedAt   int64  `db:"updated_at" json:"updated_at"`
 }

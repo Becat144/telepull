@@ -70,7 +70,7 @@ func listenGateway(path string) (net.Listener, error) {
 }
 
 func (s *Server) Serve(ctx context.Context) error {
-	srv := &http.Server{Addr: ":" + strconv.Itoa(s.cfg.ServicePort), Handler: s, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	srv := &http.Server{Addr: net.JoinHostPort(s.cfg.ListenAddr, strconv.Itoa(s.cfg.ServicePort)), Handler: s, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	if s.cfg.TLSAutoSelfSigned || s.cfg.TLSCertFile != "" || s.cfg.TLSKeyFile != "" {
 		var cert tls.Certificate
 		var err error

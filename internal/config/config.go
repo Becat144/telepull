@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,16 +17,19 @@ import (
 )
 
 type Config struct {
-	PkgVar                     string
-	AllowedRoots               []string
-	DefaultTarget              string
-	ServicePort                int
-	GatewaySocket              string
-	GatewayPrefix              string
+	PkgVar                             string
+	AllowedRoots                       []string
+	AccessibleRoots                    []string
+	DefaultTarget                      string
+	ListenAddr                         string
+	Platform                           string
+	ServicePort                        int
+	GatewaySocket                      string
+	GatewayPrefix                      string
 	AppEnv, TDLBin, SingBoxBin, EngineMode string
-	TLSCertFile, TLSKeyFile    string
-	TLSAutoSelfSigned          bool
-	SecretKey                  []byte `json:"-"`
+	TLSCertFile, TLSKeyFile            string
+	TLSAutoSelfSigned                  bool
+	SecretKey                          []byte `json:"-"`
 }
 
 func envOr(name, fallback string) string {
@@ -94,11 +98,32 @@ func Load() (Config, error) {
 		return Config{}, errors.New("TRIM_SERVICE_PORT 端口无效")
 	}
 	c.ServicePort = int(port)
+	c.ListenAddr = strings.TrimSpace(envOr("LISTEN_ADDR", os.Getenv("TRIM_LISTEN_ADDR")))
+	if c.ListenAddr != "" && c.ListenAddr != "localhost" && net.ParseIP(c.ListenAddr) == nil {
+		return Config{}, errors.New("LISTEN_ADDR 必须为合法 IP 地址或 localhost")
+	}
 	if c.GatewaySocket != "" {
 		if !filepath.IsAbs(c.GatewaySocket) || hasParent(c.GatewaySocket) {
 			return Config{}, errors.New("TRIM_GATEWAY_SOCKET 必须为绝对路径")
 		}
 		c.GatewaySocket = filepath.Clean(c.GatewaySocket)
+	}
+	platform := strings.ToLower(strings.TrimSpace(os.Getenv("APP_PLATFORM")))
+	if platform == "" {
+		switch {
+		case c.GatewaySocket != "":
+			platform = "fnos"
+		case SynoACLTolerant():
+			platform = "synology"
+		default:
+			platform = "linux"
+		}
+	}
+	switch platform {
+	case "fnos", "synology", "linux":
+		c.Platform = platform
+	default:
+		return Config{}, errors.New("APP_PLATFORM 必须为 fnos、synology 或 linux")
 	}
 	if c.GatewayPrefix != "" {
 		p := strings.TrimRight(c.GatewayPrefix, "/")
@@ -116,18 +141,35 @@ func Load() (Config, error) {
 	if filepath.Dir(c.PkgVar) == c.PkgVar {
 		return Config{}, errors.New("不能将卷根目录设为应用状态目录")
 	}
+	seenRoots := map[string]bool{}
+	appendRoot := func(raw string, accessible bool) error {
+		if raw == "" {
+			return nil
+		}
+		if !filepath.IsAbs(raw) || hasParent(raw) {
+			return errors.New("共享目录必须为绝对路径")
+		}
+		clean := filepath.Clean(raw)
+		if accessible && !containsPath(c.AccessibleRoots, clean) {
+			c.AccessibleRoots = append(c.AccessibleRoots, clean)
+		}
+		if !seenRoots[clean] {
+			seenRoots[clean] = true
+			c.AllowedRoots = append(c.AllowedRoots, clean)
+		}
+		return nil
+	}
 	for _, root := range filepath.SplitList(os.Getenv("TRIM_DATA_SHARE_PATHS")) {
-		if root == "" {
-			continue
+		if err := appendRoot(root, false); err != nil {
+			return Config{}, err
 		}
-		if !filepath.IsAbs(root) || hasParent(root) {
-			return Config{}, errors.New("共享目录必须为绝对路径")
+	}
+	for _, root := range filepath.SplitList(os.Getenv("TRIM_DATA_ACCESSIBLE_PATHS")) {
+		if err := appendRoot(root, true); err != nil {
+			return Config{}, err
 		}
-		c.AllowedRoots = append(c.AllowedRoots, filepath.Clean(root))
 	}
-	if len(c.AllowedRoots) > 0 {
-		c.DefaultTarget = c.AllowedRoots[0]
-	}
+	c.DefaultTarget = selectDefaultTarget(c.AccessibleRoots, c.AllowedRoots)
 	for _, sub := range []string{"", "db", "tdl_home", "tmp", "logs"} {
 		if err := EnsurePrivateDir(filepath.Join(c.PkgVar, sub)); err != nil {
 			return Config{}, err

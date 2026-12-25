@@ -89,3 +89,53 @@ func TestRealFFmpeg(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoveTaskFilesStructuredAndSizeGuard(t *testing.T) {
+	root := t.TempDir()
+	src := store.Source{MediaMode: "flat", TargetDir: root}
+
+	// 1. 正常删除视频及伴生文件
+	video := filepath.Join(root, "ok.mp4")
+	nfo := filepath.Join(root, "ok.nfo")
+	poster := filepath.Join(root, "ok-poster.jpg")
+	if err := os.WriteFile(video, []byte("123456"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nfo, []byte("<movie/>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(poster, []byte("img"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := RemoveTaskFiles(store.Task{FinalPath: video, VerifiedSize: 6}, src, []string{root})
+	if err != nil || !res.VideoRemoved || len(res.Removed) != 3 || len(res.Warnings) != 0 {
+		t.Fatalf("正常删除结果异常: res=%+v err=%v", res, err)
+	}
+
+	// 2. 文件大小不匹配时应中止删除，保留磁盘文件
+	mismatch := filepath.Join(root, "replaced.mp4")
+	if err := os.WriteFile(mismatch, []byte("new-larger-content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err = RemoveTaskFiles(store.Task{FinalPath: mismatch, VerifiedSize: 4}, src, []string{root})
+	if err == nil || res.VideoRemoved {
+		t.Fatalf("大小不符时应拒绝删除: res=%+v err=%v", res, err)
+	}
+	if _, statErr := os.Stat(mismatch); statErr != nil {
+		t.Fatalf("拒绝删除后文件仍应存在: %v", statErr)
+	}
+
+	// 3. 视频已缺失时仍应清理伴生文件
+	missing := filepath.Join(root, "gone.mp4")
+	missingNFO := filepath.Join(root, "gone.nfo")
+	if err := os.WriteFile(missingNFO, []byte("<movie/>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err = RemoveTaskFiles(store.Task{FinalPath: missing, VerifiedSize: 10}, src, []string{root})
+	if err != nil || res.VideoRemoved || len(res.Removed) != 1 {
+		t.Fatalf("视频缺失时伴生清理异常: res=%+v err=%v", res, err)
+	}
+	if _, statErr := os.Stat(missingNFO); !os.IsNotExist(statErr) {
+		t.Fatalf("伴生 NFO 应已被清理: %v", statErr)
+	}
+}

@@ -189,6 +189,45 @@ ALTER TABLE download_tasks ADD COLUMN resolved_template TEXT NOT NULL DEFAULT ''
 ALTER TABLE download_tasks ADD COLUMN nfo_genres_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE download_tasks ADD COLUMN extra_tags_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE download_tasks ADD COLUMN stall_retry_count INTEGER NOT NULL DEFAULT 0;
+`, `
+ALTER TABLE download_tasks ADD COLUMN superseded_by_task_id INTEGER;
+CREATE INDEX idx_task_active_final_path ON download_tasks(final_path) WHERE status='completed' AND final_path != '' AND superseded_by_task_id IS NULL;
+UPDATE download_tasks
+   SET superseded_by_task_id = (
+     SELECT newer.id FROM download_tasks newer
+      WHERE newer.replaces_task_id = download_tasks.id
+        AND newer.status = 'completed'
+      ORDER BY newer.id DESC LIMIT 1
+   )
+ WHERE status = 'completed'
+   AND superseded_by_task_id IS NULL
+   AND EXISTS (
+     SELECT 1 FROM download_tasks newer
+      WHERE newer.replaces_task_id = download_tasks.id
+        AND newer.status = 'completed'
+   );
+`, `
+ALTER TABLE download_tasks ADD COLUMN asset_warning TEXT NOT NULL DEFAULT '';
+ALTER TABLE download_tasks ADD COLUMN media_refresh_state TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE download_tasks ADD COLUMN media_refresh_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE download_tasks ADD COLUMN media_refreshed_at INTEGER;
+
+CREATE TABLE media_refresh_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_ids_json TEXT NOT NULL DEFAULT '[]',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    target_url TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_retry_at INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX idx_media_refresh_due ON media_refresh_jobs(status, next_retry_at);
+`, `
+CREATE INDEX idx_group_active_uid ON download_tasks(tg_file_unique_id) WHERE ` + active + `;
+CREATE INDEX idx_group_downloaded_uid ON downloaded_index(tg_file_unique_id);
 `}
 
 func (s *Store) Migrate() error {

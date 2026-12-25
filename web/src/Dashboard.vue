@@ -1,13 +1,39 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   Activity, ArrowUpRight, CheckCircle2, Clock3, CloudDownload,
-  Crown, HardDrive, Link2, Pause, Play, Radio, Server, TriangleAlert, Video,
+  Cloud, Crown, HardDrive, Link2, Pause, Radio, Server, TriangleAlert, Video,
 } from 'lucide-vue-next'
-import { bytes, dashboard as d, duration, percent, post, rate, rateParts, refresh, run, samples, speed, when } from './api'
+import { api, bytes, dashboard as d, duration, percent, post, rate, rateParts, refresh, repeat, run, samples, speed, when } from './api'
 import { statuses } from './models'
+import { taskStorage, videoName } from './videoStorage'
 
 defineEmits<{ connect: []; quick: [] }>()
+
+type DriveQuota = { id: string; email: string; used: number; total: number | null; failed: boolean }
+const quotas = ref<DriveQuota[]>([])
+const quotaError = ref(false)
+const quotaRequest = new AbortController()
+async function loadQuotas() {
+  if (document.hidden) return
+  try {
+    quotas.value = await api<DriveQuota[]>('drive/quotas', 'GET', undefined, quotaRequest.signal)
+    quotaError.value = false
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') return
+    quotaError.value = true
+  }
+}
+onMounted(loadQuotas)
+onUnmounted(() => quotaRequest.abort())
+repeat(loadQuotas, 60000)
+
+const volumes = computed(() => d.value?.storage?.filter(v => !v.cloud) || [])
+
+function quotaPercent(used: number, total: number) {
+  if (used > 0 && used < total / 100) return '<1%'
+  return Math.floor(100 * used / total) + '%'
+}
 
 const metrics = [
   { status: 'downloading', icon: CloudDownload },
@@ -32,29 +58,52 @@ const areaPoints = computed(() => {
 const lastPoint = computed(() => coords.value[coords.value.length - 1])
 const speedParts = computed(() => rateParts(speed.value))
 const busy = ref(false)
+const componentLinks = [
+  { key: 'engine' as const, label: '引擎', to: '/settings/logs' },
+  { key: 'proxy' as const, label: '代理', to: '/connect/proxy' },
+  { key: 'telegram' as const, label: 'Telegram', to: '/connect/account' },
+  { key: 'storage' as const, label: '存储', to: '/settings/download' },
+  { key: 'queue' as const, label: '队列', to: '/tasks' },
+]
 
-async function togglePause() {
-  if (busy.value || !d.value) return
-  const paused = !!d.value.download_paused
+async function pauseDownload() {
+  if (busy.value || !d.value || d.value.download_paused) return
   busy.value = true
   await run(async () => {
-    if (paused) await post('downloader/resume')
-    else await post('downloader/pause', { mode: 'graceful' })
+    await post('downloader/pause', { mode: 'graceful' })
     await refresh()
-  }, paused ? '已恢复下载队列' : (d.value.counts?.downloading ? '已设为安全暂停：当前文件完成后停下' : '已暂停下载队列'))
+  }, d.value.counts?.downloading ? '已设为安全暂停：当前文件完成后停下' : '已暂停下载队列')
   busy.value = false
 }
 </script>
 <template>
   <div v-if="d" class="dashboard-page page-view">
     <div class="kpi-grid">
-      <RouterLink v-for="m in metrics" :key="m.status" class="kpi-card" :to="{ path: '/tasks', query: { status: m.status } }">
+      <RouterLink
+        v-for="m in metrics"
+        :key="m.status"
+        class="kpi-card"
+        :to="m.status === 'completed' ? { path: '/tasks/history', query: { status: 'completed' } } : { path: '/tasks', query: { status: m.status } }"
+      >
         <span :class="'badge-icon ' + m.status"><component :is="m.icon" /></span>
         <div class="kpi-meta grow">
           <small>{{ statuses[m.status] }}</small>
           <b class="kpi-val">{{ d.counts?.[m.status] || 0 }}</b>
         </div>
         <ArrowUpRight class="kpi-arrow" />
+      </RouterLink>
+    </div>
+
+    <div v-if="d.components" class="row component-status">
+      <RouterLink
+        v-for="item in componentLinks"
+        :key="item.key"
+        :to="item.to"
+        class="pill component-pill"
+        :class="d.components[item.key]?.status === 'ok' ? 'completed' : d.components[item.key]?.status === 'down' ? 'failed' : 'warn'"
+        :title="d.components[item.key]?.detail || ''"
+      >
+        {{ item.label }} · {{ d.components[item.key]?.status === 'ok' ? '正常' : d.components[item.key]?.status === 'down' ? '异常' : '降级' }}
       </RouterLink>
     </div>
 
@@ -74,8 +123,7 @@ async function togglePause() {
             </small>
             <small v-else>当前空闲，等待新视频任务</small>
             <button type="button" @click="$emit('quick')"><Link2 />链接随手下</button>
-            <button v-if="d.download_paused" type="button" class="primary" :disabled="busy" @click="togglePause"><Play />继续下载</button>
-            <button v-else-if="(d.counts?.downloading || 0) + (d.counts?.pending || 0) > 0" type="button" class="btn-warn" :disabled="busy" @click="togglePause"><Pause />安全暂停</button>
+            <button v-if="!d.download_paused && (d.counts?.downloading || 0) + (d.counts?.pending || 0) > 0" type="button" class="btn-warn" :disabled="busy" @click="pauseDownload"><Pause />安全暂停</button>
           </div>
         </div>
         <div class="chart">
@@ -92,20 +140,20 @@ async function togglePause() {
             <circle v-if="lastPoint" :cx="lastPoint.x" :cy="lastPoint.y" r="6" fill="currentColor" opacity="0.2" />
             <circle v-if="lastPoint" :cx="lastPoint.x" :cy="lastPoint.y" r="3.5" fill="currentColor" />
           </svg>
-          <small class="chart-axis"><span>60 秒前</span><span>实时传输曲线</span><span>现在</span></small>
+          <small class="chart-axis"><span>60 秒前</span><span>现在</span></small>
         </div>
       </section>
 
       <section class="panel runtime">
         <div class="panel-head">
           <h2 class="heading-with-icon"><Server />账号与服务健康</h2>
-          <RouterLink class="link" to="/settings/account">账号详情<ArrowUpRight /></RouterLink>
+          <RouterLink class="link" to="/connect/account">账号详情<ArrowUpRight /></RouterLink>
         </div>
         <div class="kv-list">
           <div class="kv-row">
             <span>Telegram 账号</span>
-            <span class="row" style="gap:6px;flex-wrap:nowrap">
-              <span v-if="d.telegram.profile?.is_premium" class="pill vip"><Crown style="width:12px;height:12px" />VIP</span>
+            <span class="row gap-6 flex-nowrap">
+              <span v-if="d.telegram.profile?.is_premium" class="pill vip"><Crown />VIP</span>
               <span class="pill" :class="d.telegram.online ? 'completed' : 'failed'">
                 {{ d.telegram.online ? (d.telegram.profile?.display_name || '已连接') : '未登录' }}
               </span>
@@ -136,15 +184,14 @@ async function togglePause() {
       <section class="panel recent-panel">
         <div class="panel-head">
           <h2 class="heading-with-icon"><Video />最近入库</h2>
-          <RouterLink class="link" :to="{ path: '/tasks', query: { status: 'completed' } }">查看历史<ArrowUpRight /></RouterLink>
+          <RouterLink class="link" :to="{ path: '/tasks/history', query: { status: 'completed' } }">查看历史<ArrowUpRight /></RouterLink>
         </div>
         <div v-if="d.recent?.length" class="record-list">
           <div v-for="t in d.recent" :key="t.id" class="record">
-            <span class="badge-icon brand" style="width:36px;height:36px;border-radius:10px"><Video style="width:17px;height:17px" /></span>
             <div class="grow">
-              <strong class="clip" :title="t.final_path">{{ t.final_path?.split(/[\\/]/).pop() || t.file_name || '视频 #' + t.msg_id }}</strong>
+              <strong class="clip" :title="t.final_path">{{ videoName(t) }}</strong>
               <small>
-                {{ bytes(t.file_size) }}
+                {{ taskStorage(t).label }} · {{ bytes(t.file_size) }}
                 <template v-if="t.resolved_category"> · #{{ t.resolved_category }}</template>
                 · {{ when(t.completed_at) }}
               </small>
@@ -155,7 +202,7 @@ async function togglePause() {
         <div v-else class="empty">
           <CloudDownload />
           <span>还没有已入库的视频任务</span>
-          <div class="row" style="gap:8px">
+          <div class="row gap-8">
             <RouterLink to="/sources" class="button primary">添加订阅源</RouterLink>
             <button type="button" @click="$emit('quick')"><Link2 />单链接下载</button>
           </div>
@@ -166,18 +213,40 @@ async function togglePause() {
         <section class="panel storage-panel">
           <div class="panel-head">
             <h2 class="heading-with-icon"><HardDrive />存储空间</h2>
+            <RouterLink class="link" to="/storage">存储管理<ArrowUpRight /></RouterLink>
           </div>
-          <div v-if="d.volumes?.length" class="volume-list">
-            <div v-for="v in d.volumes" :key="v.path" class="volume">
-              <div class="row split" style="flex-wrap:nowrap">
-                <strong class="row mono" style="min-width:0;flex-wrap:nowrap"><HardDrive /><span class="clip" :title="v.path">{{ v.path }}</span></strong>
-                <span class="pill" :class="v.warning ? 'failed' : ''">{{ percent(v.total - v.free, v.total) }}%</span>
+          <div v-if="volumes.length || quotas.length || quotaError" class="volume-list">
+            <div v-for="q in quotas" :key="q.id" class="volume">
+              <div class="row split">
+                <strong class="row"><Cloud />Google Drive 账号空间</strong>
+                <span v-if="q.failed || quotaError" class="pill warn">读取失败</span>
+                <span v-else-if="q.total" class="pill" :class="{ failed: q.used >= q.total }">{{ quotaPercent(q.used, q.total) }}</span>
               </div>
-              <progress :class="{ low: v.warning }" :value="percent(v.total - v.free, v.total)" max="100" />
-              <small :class="{ danger: v.warning }">可用 {{ bytes(v.free) }} · 共 {{ bytes(v.total) }}</small>
+              <small v-if="quotas.length > 1" class="clip">{{ q.email || q.id }}</small>
+              <small v-if="q.failed || quotaError">请检查代理和<RouterLink to="/connect/drive">网盘授权</RouterLink></small>
+              <template v-else>
+                <progress v-if="q.total" :class="{ low: q.used >= q.total }" :value="Math.min(q.used, q.total)" :max="q.total" />
+                <small>已用 {{ bytes(q.used) }} · {{ q.total == null ? '未设上限' : '共 ' + bytes(q.total) }}</small>
+              </template>
+            </div>
+            <small v-if="quotaError && !quotas.length" class="warning">暂时无法读取 Google 账号配额</small>
+            <div v-for="v in volumes" :key="v.path" class="volume">
+              <div class="row split flex-nowrap">
+                <strong class="row" :title="v.path">
+                  <HardDrive />NAS 空间
+                </strong>
+                <span v-if="v.state" class="pill warn">读取失败</span>
+                <span v-else class="pill" :class="v.warning ? 'failed' : ''">{{ percent(v.total - v.free, v.total) }}%</span>
+              </div>
+              <small v-if="volumes.length > 1" class="clip" :title="v.path">{{ v.path }}</small>
+              <small v-if="v.state">暂时无法读取容量</small>
+              <template v-else>
+                <progress :class="{ low: v.warning }" :value="percent(v.total - v.free, v.total)" max="100" />
+                <small :class="{ danger: v.warning }">可用 {{ bytes(v.free) }} · 共 {{ bytes(v.total) }}</small>
+              </template>
             </div>
           </div>
-          <small v-else>在系统设置中指定下载目录后可实时查看容量。</small>
+          <small v-else>{{ d.storage == null ? '正在读取存储空间…' : '在系统设置中指定下载目录后可实时查看容量。' }}</small>
         </section>
 
         <section class="panel lag-panel">
@@ -199,3 +268,7 @@ async function togglePause() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.component-pill { text-decoration: none }
+</style>

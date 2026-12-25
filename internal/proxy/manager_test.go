@@ -60,6 +60,7 @@ func newFakeProc() *fakeProc {
 	return &fakeProc{done: make(chan struct{})}
 }
 func (p *fakeProc) Done() <-chan struct{} { return p.done }
+func (p *fakeProc) PID() int              { return 0 }
 func (p *fakeProc) Err() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -306,6 +307,52 @@ func TestManagerCrashBackoffAndFailClosed(t *testing.T) {
 	if runner.count() != 2 {
 		t.Fatalf("must not restart after StateFailed, count=%d", runner.count())
 	}
+}
+
+func TestManagerOnStateChangeNotifiesRunning(t *testing.T) {
+	node, _ := ParseNode("trojan://secret@1.1.1.1:443#N1")
+	catalog := Catalog{SchemaVersion: 1, Nodes: []Node{node}}
+	profile := Profile{SchemaVersion: 1, Mode: ModeBuiltin, ActiveNodeID: node.ID, Core: DefaultCoreName}
+
+	var mu sync.Mutex
+	var transitions []State
+	runner := &fakeRunner{}
+	mgr := NewManager(profile, catalog, ManagerConfig{
+		Core:               &fakeCore{version: "1.14.11"},
+		MaxCrashes:         2,
+		BackoffSchedule:    []time.Duration{15 * time.Millisecond},
+		DisablePublicCheck: true,
+		runner:             runner,
+		readyProbe: func(context.Context, Endpoint, <-chan struct{}, func() error, time.Duration) error {
+			return nil
+		},
+		OnStateChange: func(prev, next State) {
+			mu.Lock()
+			if prev != next && next == StateRunning {
+				transitions = append(transitions, next)
+			}
+			mu.Unlock()
+		},
+	})
+	defer func() { _ = mgr.Close() }()
+
+	if err := mgr.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	runner.proc(0).Crash(errors.New("crash"), "boom")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(transitions)
+		mu.Unlock()
+		if n >= 2 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("expected at least 2 transitions to StateRunning (start + restart), got %v", transitions)
 }
 
 func TestSOCKS5AuthProbeAndProbeEndpoint(t *testing.T) {

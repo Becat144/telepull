@@ -27,6 +27,18 @@ type hub struct {
 	clients map[*clientWS]bool
 }
 
+func (h *hub) count(owner string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for c := range h.clients {
+		if owner == "" || c.owner == owner {
+			n++
+		}
+	}
+	return n
+}
+
 func (h *hub) disconnect(owner string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -93,7 +105,40 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	c := &clientWS{owner: auth.SessionID(r.Context()), conn: conn, out: make(chan []byte, 32)}
 	s.hub.clients[c] = true
 	s.hub.mu.Unlock()
-	defer func() { s.hub.mu.Lock(); delete(s.hub.clients, c); s.hub.mu.Unlock() }()
+	s.mu.RLock()
+	activeFlow := s.flow
+	s.mu.RUnlock()
+	if activeFlow != nil && activeFlow.owner == c.owner {
+		activeFlow.stopGrace()
+		if kind, data := activeFlow.lastEvent(); kind != "" {
+			if b, err := json.Marshal(M{"type": kind, "data": data}); err == nil {
+				select {
+				case c.out <- b:
+				default:
+				}
+			}
+		}
+	}
+	defer func() {
+		s.hub.mu.Lock()
+		delete(s.hub.clients, c)
+		s.hub.mu.Unlock()
+		if s.hub.count(c.owner) == 0 {
+			s.mu.RLock()
+			curFlow := s.flow
+			s.mu.RUnlock()
+			if curFlow != nil && curFlow.owner == c.owner {
+				curFlow.scheduleGrace(20*time.Second, func() {
+					if s.hub.count(c.owner) == 0 {
+						curFlow.cancel()
+						if curFlow.session != nil {
+							curFlow.session.Cancel()
+						}
+					}
+				})
+			}
+		}
+	}()
 	conn.SetReadLimit(1024)
 	done := make(chan struct{})
 	go func() {
@@ -145,7 +190,7 @@ func (s *Server) monitor() {
 	counts, _ := s.db.TaskCounts()
 	var sources []store.Source
 	var volumes []volumeInfo
-	var nextDisk, maintenance time.Time
+	var nextDisk, nextRebind, maintenance time.Time
 	low := -1
 	for {
 		select {
@@ -214,6 +259,10 @@ func (s *Server) monitor() {
 				}
 				low = n
 				volumes = v
+			}
+			if now.After(nextRebind) {
+				nextRebind = now.Add(5 * time.Second)
+				s.scheduleRebind("巡检发现代理已就绪，自动重连 Telegram 会话")
 			}
 			if now.After(maintenance) {
 				maintenance = now.Add(6 * time.Hour)

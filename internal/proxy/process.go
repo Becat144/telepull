@@ -56,6 +56,7 @@ type managedProc interface {
 	Err() error
 	Stop(gracefulTimeout time.Duration) error
 	StderrSummary() string
+	PID() int
 }
 
 // processRunner 负责根据配置字节启动受管子进程。
@@ -114,6 +115,18 @@ type execManagedProc struct {
 }
 
 func (p *execManagedProc) Done() <-chan struct{} { return p.done }
+
+func (p *execManagedProc) PID() int {
+	select {
+	case <-p.done:
+		return 0
+	default:
+	}
+	if p.cmd != nil && p.cmd.Process != nil {
+		return p.cmd.Process.Pid
+	}
+	return 0
+}
 
 func (p *execManagedProc) Err() error {
 	p.mu.Lock()

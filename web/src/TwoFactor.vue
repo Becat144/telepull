@@ -29,11 +29,15 @@ function onDialogClick(e: MouseEvent) {
       <label>云密码
         <input v-model="password" type="password" autocomplete="off" placeholder="请输入两步验证密码" required autofocus>
       </label>
-      <div class="row">
-        <small>剩余 {{ remaining }} 秒</small>
-        <button class="push" type="button" @click="emit('cancel')">取消登录</button>
+      <div class="modal-footer factor-footer">
+        <small class="push-left">剩余 {{ remaining }} 秒</small>
+        <button type="button" @click="emit('cancel')">取消登录</button>
         <button class="primary" :disabled="busy">验证</button>
       </div>
     </form>
   </dialog>
 </template>
+
+<style scoped>
+.factor-footer { justify-content: flex-end }
+</style>

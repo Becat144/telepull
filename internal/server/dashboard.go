@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
 )
 
@@ -71,12 +72,23 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		pausing = s.dl.PausingAfterCurrent()
 	}
 	paused, e := s.db.DiskPaused()
+	volumes := s.volumes()
+	targetWritable := s.settings.DefaultTarget != "" && config.ProbeWritable(s.settings.DefaultTarget, s.cfg.AllowedRoots) == nil
 	respond(w, M{
 		"version": Version, "engine_mode": s.api.Mode(), "engine_ready": s.version != "",
 		"tdl_version": s.version, "ffmpeg_version": s.ffmpeg, "telegram": s.telegramStatus(),
-		"counts": counts, "speed_bps": s.speed.Load(), "volumes": s.volumes(), "recent": recent,
+		"counts": counts, "speed_bps": s.speed.Load(), "volumes": volumes, "recent": recent,
+		"storage": s.storage.snapshot(volumes, s.settings.MinFreeMB<<20),
 		"sources": items, "source_titles": sourceTitles, "flood_until": flood, "disk_paused": paused,
 		"download_paused": s.paused.Load(), "download_pausing": pausing, "download_resume_at": s.resumeAt.Load(),
+		"onboarding": M{
+			"proxy_ok":           s.proxyReady(),
+			"telegram_online":    s.sessions != nil,
+			"target_dir":         s.settings.DefaultTarget,
+			"target_writable":    targetWritable,
+			"has_completed_task": counts["completed"] > 0,
+		},
+		"components": s.healthComponentsLocked(),
 	}, e)
 }
 

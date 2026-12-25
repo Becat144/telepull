@@ -45,13 +45,15 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		SourceID int64  `json:"source_id"`
-		Mode     string `json:"mode"`
-		FromID   int64  `json:"from_id"`
-		ToID     int64  `json:"to_id"`
-		FromDate int64  `json:"from_date"`
-		ToDate   int64  `json:"to_date"`
-		Recent   int64  `json:"recent"`
+		SourceID          int64  `json:"source_id"`
+		Mode              string `json:"mode"`
+		FromID            int64  `json:"from_id"`
+		ToID              int64  `json:"to_id"`
+		FromDate          int64  `json:"from_date"`
+		ToDate            int64  `json:"to_date"`
+		Recent            int64  `json:"recent"`
+		PreviewFromID     int64  `json:"preview_from_id"`
+		PreviewUpperBound int64  `json:"preview_upper_bound"`
 	}
 	if err := decode(r, &in); err != nil {
 		fail(w, 400, err)
@@ -61,13 +63,32 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("来源编号或日期无效"))
 		return
 	}
-	req := scanner.Request{SourceID: in.SourceID, Mode: in.Mode, FromID: in.FromID, ToID: in.ToID, FromDate: in.FromDate, ToDate: in.ToDate, Recent: in.Recent}
+	req := scanner.Request{
+		SourceID:          in.SourceID,
+		Mode:              in.Mode,
+		FromID:            in.FromID,
+		ToID:              in.ToID,
+		FromDate:          in.FromDate,
+		ToDate:            in.ToDate,
+		Recent:            in.Recent,
+		PreviewFromID:     in.PreviewFromID,
+		PreviewUpperBound: in.PreviewUpperBound,
+	}
 	if r.URL.Path == "/api/scans/preview" {
 		p, err := s.scanner.PreviewScan(r.Context(), req)
 		if p.Skipped == nil {
 			p.Skipped = map[ruleengine.SkipReason]int64{}
 		}
-		respond(w, M{"scanned": p.Scanned, "matched": p.Matched, "bytes": p.Bytes, "skipped": p.Skipped, "upper_bound_msg_id": p.UpperBoundMsgID, "rule": p.Rule}, err)
+		respond(w, M{
+			"scanned":            p.Scanned,
+			"matched":            p.Matched,
+			"bytes":              p.Bytes,
+			"skipped":            p.Skipped,
+			"from_id":            p.FromID,
+			"upper_bound_msg_id": p.UpperBoundMsgID,
+			"sampled":            p.Sampled,
+			"rule":               p.Rule,
+		}, err)
 		return
 	}
 	id, err := s.scanner.StartScan(r.Context(), req)

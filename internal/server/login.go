@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/auth"
@@ -20,9 +21,44 @@ import (
 var errBusy = errors.New("已有登录流程正在进行")
 
 type loginFlow struct {
-	owner   string
-	session engine.LoginSession
-	cancel  context.CancelFunc
+	owner      string
+	session    engine.LoginSession
+	cancel     context.CancelFunc
+	mu         sync.Mutex
+	lastKind   string
+	lastData   any
+	graceTimer *time.Timer
+}
+
+func (f *loginFlow) recordEvent(kind string, data any) {
+	f.mu.Lock()
+	f.lastKind = kind
+	f.lastData = data
+	f.mu.Unlock()
+}
+
+func (f *loginFlow) lastEvent() (string, any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastKind, f.lastData
+}
+
+func (f *loginFlow) stopGrace() {
+	f.mu.Lock()
+	if f.graceTimer != nil {
+		f.graceTimer.Stop()
+		f.graceTimer = nil
+	}
+	f.mu.Unlock()
+}
+
+func (f *loginFlow) scheduleGrace(d time.Duration, fn func()) {
+	f.mu.Lock()
+	if f.graceTimer != nil {
+		f.graceTimer.Stop()
+	}
+	f.graceTimer = time.AfterFunc(d, fn)
+	f.mu.Unlock()
 }
 
 type loginRequest struct {
@@ -135,12 +171,16 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, mode string)
 	emit := func(ev engine.LoginEvent) {
 		switch ev.Kind {
 		case "qr":
+			flow.recordEvent("login_qr", ev.Data)
 			s.hub.private(flow.owner, "login_qr", ev.Data)
 		case "phone", "code":
+			flow.recordEvent("login_code_prompt", ev.Kind)
 			s.hub.private(flow.owner, "login_code_prompt", ev.Kind)
 		case "password":
+			flow.recordEvent("login_need_2fa", "")
 			s.hub.private(flow.owner, "login_need_2fa", "")
 		case "desktop_account":
+			flow.recordEvent("login_account_select", ev.Data)
 			s.hub.private(flow.owner, "login_account_select", ev.Data)
 		}
 	}
@@ -154,6 +194,7 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, mode string)
 		flow.session, e = s.api.ImportDesktopUnencrypted(ctx, v.Namespace, engine.DesktopImport{Path: v.Path}, emit)
 	}
 	if e != nil {
+		flow.stopGrace()
 		cancel()
 		s.flow = nil
 		s.hub.private(flow.owner, "login_error", redact.RedactString(e.Error()))
@@ -166,6 +207,7 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, mode string)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer flow.stopGrace()
 		defer cancel()
 		err := flow.session.Wait()
 		s.mu.Lock()
@@ -199,6 +241,7 @@ func (s *Server) loginInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/cancel") {
+		flow.stopGrace()
 		flow.cancel()
 		flow.session.Cancel()
 		respond(w, nil, nil)

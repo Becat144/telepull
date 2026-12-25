@@ -84,15 +84,30 @@ func NewSubscriptionFetcher(cfg SubscriptionFetchConfig) *SubscriptionFetcher {
 	}
 }
 
+// SubscriptionFetchResult 保存订阅正文与可选的 Subscription-Userinfo 响应头元数据。
+type SubscriptionFetchResult struct {
+	Body     []byte
+	UserInfo *SubscriptionUserInfo
+}
+
 // Fetch 执行安全订阅拉取。
 // proxyURL 为空表示直连；非空表示经当前代理（SOCKS5 / HTTP / HTTPS）连接已校验的公网 IP。
 // 错误信息不回显原始 URL 或 url.Error 细节。
 func (f *SubscriptionFetcher) Fetch(ctx context.Context, rawURL, proxyURL string) ([]byte, error) {
+	res, err := f.FetchWithMeta(ctx, rawURL, proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	return res.Body, nil
+}
+
+// FetchWithMeta 执行安全订阅拉取并返回响应体与 Subscription-Userinfo 元数据。
+func (f *SubscriptionFetcher) FetchWithMeta(ctx context.Context, rawURL, proxyURL string) (SubscriptionFetchResult, error) {
 	select {
 	case f.sem <- struct{}{}:
 		defer func() { <-f.sem }()
 	case <-ctx.Done():
-		return nil, wrapError(CodeSubFetchFailed, "订阅拉取已取消", ctx.Err())
+		return SubscriptionFetchResult{}, wrapError(CodeSubFetchFailed, "订阅拉取已取消", ctx.Err())
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, f.cfg.TotalTimeout)
@@ -100,7 +115,7 @@ func (f *SubscriptionFetcher) Fetch(ctx context.Context, rawURL, proxyURL string
 
 	if proxyURL != "" {
 		if err := ValidateExternalProxyURL(proxyURL); err != nil {
-			return nil, err
+			return SubscriptionFetchResult{}, err
 		}
 	}
 
@@ -108,7 +123,7 @@ func (f *SubscriptionFetcher) Fetch(ctx context.Context, rawURL, proxyURL string
 	for hop := 0; ; hop++ {
 		parsed, err := ValidateSubscriptionURL(currentURL, f.cfg.AllowedPorts)
 		if err != nil {
-			return nil, err
+			return SubscriptionFetchResult{}, err
 		}
 		host := parsed.Hostname()
 		portStr := parsed.Port()
@@ -123,39 +138,42 @@ func (f *SubscriptionFetcher) Fetch(ctx context.Context, rawURL, proxyURL string
 
 		ips, err := ResolvePublicIPs(ctx, f.cfg.Resolver, host)
 		if err != nil {
-			return nil, err
+			return SubscriptionFetchResult{}, err
 		}
 		targetIP := ips[0]
 
 		resp, body, err := f.doSingleRequest(ctx, parsed, targetIP, uint16(portNum), proxyURL)
 		if err != nil {
-			return nil, err
+			return SubscriptionFetchResult{}, err
 		}
 		if isRedirectStatus(resp.StatusCode) {
 			if hop >= f.cfg.MaxRedirects {
-				return nil, newError(CodeSubRedirectBlocked, "订阅地址发生重定向，已按安全策略拒绝")
+				return SubscriptionFetchResult{}, newError(CodeSubRedirectBlocked, "订阅地址发生重定向，已按安全策略拒绝")
 			}
 			loc := strings.TrimSpace(resp.Header.Get("Location"))
 			if loc == "" {
-				return nil, newError(CodeSubRedirectBlocked, "订阅重定向缺少 Location")
+				return SubscriptionFetchResult{}, newError(CodeSubRedirectBlocked, "订阅重定向缺少 Location")
 			}
 			nextURL, err := parsed.Parse(loc)
 			if err != nil {
-				return nil, newError(CodeSubRedirectBlocked, "订阅重定向地址无效")
+				return SubscriptionFetchResult{}, newError(CodeSubRedirectBlocked, "订阅重定向地址无效")
 			}
 			if !strings.EqualFold(nextURL.Scheme, "https") && !strings.EqualFold(nextURL.Scheme, "http") {
-				return nil, newError(CodeSubRedirectBlocked, "订阅重定向仅允许 HTTP / HTTPS 协议")
+				return SubscriptionFetchResult{}, newError(CodeSubRedirectBlocked, "订阅重定向仅允许 HTTP / HTTPS 协议")
 			}
 			if strings.EqualFold(parsed.Scheme, "https") && strings.EqualFold(nextURL.Scheme, "http") {
-				return nil, newError(CodeSubRedirectBlocked, "禁止从 HTTPS 重定向降级到 HTTP")
+				return SubscriptionFetchResult{}, newError(CodeSubRedirectBlocked, "禁止从 HTTPS 重定向降级到 HTTP")
 			}
 			currentURL = nextURL.String()
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, newError(CodeSubFetchFailed, "订阅服务器返回异常状态码")
+			return SubscriptionFetchResult{}, newError(CodeSubFetchFailed, "订阅服务器返回异常状态码")
 		}
-		return body, nil
+		return SubscriptionFetchResult{
+			Body:     body,
+			UserInfo: ParseSubscriptionUserInfo(resp.Header.Get("Subscription-Userinfo")),
+		}, nil
 	}
 }
 
@@ -251,6 +269,15 @@ func (f *SubscriptionFetcher) doSingleRequest(
 		return nil, nil, newError(CodeSubTooLarge, "订阅响应内容超出大小限制")
 	}
 	return resp, body, nil
+}
+
+// DialViaProxy 通过本地或外部 SOCKS5 / HTTP / HTTPS 代理连接到指定地址；proxyURL 为空时直连。
+func DialViaProxy(ctx context.Context, proxyURL, targetAddr string, timeout time.Duration) (net.Conn, error) {
+	if proxyURL == "" {
+		d := &net.Dialer{Timeout: timeout}
+		return d.DialContext(ctx, "tcp", targetAddr)
+	}
+	return dialViaProxy(ctx, proxyURL, targetAddr, timeout)
 }
 
 // dialViaProxy 通过本地或外部 SOCKS5 / HTTP / HTTPS 代理连接到指定 IP:Port（不传递未验证域名）。

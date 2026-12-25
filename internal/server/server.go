@@ -45,15 +45,19 @@ func hasMountedPrefix(ctx context.Context) bool {
 type M = map[string]any
 
 type Server struct {
-	cfg     config.Config
-	db      *store.Store
-	auth    *auth.Manager
-	api     engine.TelegramEngine
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	handler http.Handler
-	frames  atomic.Value
+	profiles      profileRegistry
+	child         bool
+	driveAuth     driveAuthorization
+	driveQuotas   driveQuotaCache
+	cfg           config.Config
+	db            *store.Store
+	auth          *auth.Manager
+	api           engine.TelegramEngine
+	ctx           context.Context
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
+	handler       http.Handler
+	frames        atomic.Value
 	hub           hub
 	speed         atomic.Int64
 	paused        atomic.Bool
@@ -62,7 +66,7 @@ type Server struct {
 	lastRPCAt     atomic.Int64
 	notifier      *notify.Manager
 	offline       engine.Scheduler
-	recheck chan *engine.Sessions
+	recheck       chan *engine.Sessions
 	// 每次切换账号先停用旧工作组，再创建绑定到新命名空间的调度器。
 	mu                                   sync.RWMutex
 	reorgMu, speedMu                     sync.Mutex
@@ -81,6 +85,10 @@ type Server struct {
 	ownsProxy                            bool
 	subFetcher                           *proxy.SubscriptionFetcher
 	proxyOpMu                            sync.Mutex
+	rebindMu                             sync.Mutex
+	storage                              storageCache
+	rebindAttempts                       int
+	nextRebindAt                         time.Time
 	flow                                 *loginFlow
 }
 
@@ -89,9 +97,28 @@ func New(parent context.Context, c config.Config, db *store.Store, api engine.Te
 }
 
 func NewWithProxy(parent context.Context, c config.Config, db *store.Store, api engine.TelegramEngine, mgr *proxy.Manager, prof proxy.Profile, cat proxy.Catalog) (*Server, error) {
-	a, e := auth.New(db, c.SecretKey)
-	if e != nil {
-		return nil, e
+	if err := db.InitDownloadGroup(); err != nil {
+		return nil, err
+	}
+	s, err := newRuntime(parent, c, db, api, mgr, prof, cat, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.restoreProfiles(); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func newRuntime(parent context.Context, c config.Config, db *store.Store, api engine.TelegramEngine, mgr *proxy.Manager, prof proxy.Profile, cat proxy.Catalog, admin *auth.Manager) (*Server, error) {
+	var e error
+	child := admin != nil
+	if !child {
+		admin, e = auth.New(db, c.SecretKey)
+		if e != nil {
+			return nil, e
+		}
 	}
 	ctx, cancel := context.WithCancel(parent)
 	ownsProxy := false
@@ -134,7 +161,8 @@ func NewWithProxy(parent context.Context, c config.Config, db *store.Store, api 
 		cfg:        c,
 		db:         db,
 		api:        api,
-		auth:       a,
+		auth:       admin,
+		child:      child,
 		ctx:        ctx,
 		cancel:     cancel,
 		recheck:    make(chan *engine.Sessions, 1),
@@ -146,7 +174,15 @@ func NewWithProxy(parent context.Context, c config.Config, db *store.Store, api 
 	}
 	s.hub.clients = make(map[*clientWS]bool)
 	s.notifier = notify.NewManager(s.currentProxy, func(e error) { s.audit("notify", e) })
+	s.notifier.SkipMediaRefresh = true
 	s.notifier.SetProxyProvider(mgr)
+	if mgr != nil {
+		mgr.SetOnStateChange(func(prev, next proxy.State) {
+			if prev != next && next == proxy.StateRunning {
+				s.scheduleRebind("代理恢复就绪，自动重新绑定 Telegram 会话")
+			}
+		})
+	}
 	if e = s.loadSettings(); e != nil {
 		cancel()
 		if ownsProxy {
@@ -183,14 +219,16 @@ func NewWithProxy(parent context.Context, c config.Config, db *store.Store, api 
 		s.bind()
 	}
 	s.handler = s.routes()
-	s.wg.Add(2)
+	s.wg.Add(3)
 	go func() { defer s.wg.Done(); s.monitor() }()
 	go func() { defer s.wg.Done(); s.watchAuth() }()
+	go func() { defer s.wg.Done(); s.mediaRefreshLoop() }()
 	return s, nil
 }
 
 func (s *Server) Close() {
 	s.cancel()
+	s.profiles.shutdown()
 	if s.notifier != nil {
 		s.notifier.Close()
 	}
@@ -221,14 +259,27 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) routes() http.Handler {
 	root, private, queue := http.NewServeMux(), http.NewServeMux(), http.NewServeMux()
 	root.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, M{"version": Version, "engine_mode": s.api.Mode(), "engine_ready": s.version != ""}, nil)
+		respond(w, M{
+			"version":      Version,
+			"engine_mode":  s.api.Mode(),
+			"engine_ready": s.version != "",
+			"components":   s.healthComponents(),
+		}, nil)
 	})
-	root.HandleFunc("GET /api/auth/status", s.status)
-	root.HandleFunc("POST /api/auth/setup", s.setup)
-	root.HandleFunc("POST /api/auth/login", s.login)
-	private.HandleFunc("POST /api/auth/logout", s.logout)
-	private.HandleFunc("POST /api/auth/logout-all", s.logout)
-	private.HandleFunc("POST /api/auth/password", s.logout)
+	if !s.child {
+		private.HandleFunc("GET /api/profiles/dedup", s.profileDedup)
+		private.HandleFunc("PUT /api/profiles/dedup", s.profileDedup)
+		private.HandleFunc("GET /api/profiles", s.listProfiles)
+		private.HandleFunc("POST /api/profiles", s.editProfile)
+		private.HandleFunc("PUT /api/profiles/{id}", s.editProfile)
+		private.HandleFunc("DELETE /api/profiles/{id}", s.deleteProfile)
+		root.HandleFunc("GET /api/auth/status", s.status)
+		root.HandleFunc("POST /api/auth/setup", s.setup)
+		root.HandleFunc("POST /api/auth/login", s.login)
+		private.HandleFunc("POST /api/auth/logout", s.logout)
+		private.HandleFunc("POST /api/auth/logout-all", s.logout)
+		private.HandleFunc("POST /api/auth/password", s.logout)
+	}
 	private.HandleFunc("GET /api/dashboard", s.dashboard)
 	private.HandleFunc("GET /api/settings", s.getSettings)
 	private.HandleFunc("PUT /api/settings", s.putSettings)
@@ -239,6 +290,7 @@ func (s *Server) routes() http.Handler {
 	s.registerTelegram(private)
 	s.registerProxy(private)
 	s.registerNotifications(private)
+	s.registerDrive(private)
 	s.registerQueue(queue)
 	s.registerQuickDownload(queue)
 	private.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -276,6 +328,9 @@ func (s *Server) routes() http.Handler {
 		root.ServeHTTP(w, r)
 	}))
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.child && strings.HasPrefix(r.URL.Path, "/a/") && s.serveProfile(w, r) {
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/api/quick-download/webhook" {
 			rec := &writeResult{ResponseWriter: w, status: 200}
 			s.quickDownloadWebhook(rec, r)
@@ -367,6 +422,16 @@ func (s *Server) missing() bool {
 	return errors.Is(e, sql.ErrNoRows)
 }
 
+func (s *Server) edition() string {
+	if s.proxyMgr != nil && s.proxyMgr.Status().CoreVersion != "" {
+		return "standard"
+	}
+	if _, err := config.DiscoverSingBox(s.cfg.SingBoxBin); err == nil {
+		return "standard"
+	}
+	return "lite"
+}
+
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	missing := s.missing()
 	logged := false
@@ -374,7 +439,20 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		_, e = s.auth.Verify(cookie.Value)
 		logged = e == nil
 	}
-	respond(w, M{"authenticated": logged, "setup_required": missing, "setup_allowed": s.cfg.SetupAllowed(!missing), "transport_secure": secure(r)}, nil)
+	platform := s.cfg.Platform
+	if platform == "" {
+		platform = "linux"
+	}
+	respond(w, M{
+		"authenticated":    logged,
+		"setup_required":   missing,
+		"setup_allowed":    s.cfg.SetupAllowed(!missing),
+		"transport_secure": secure(r),
+		"platform":         platform,
+		"edition":          s.edition(),
+		"gateway_active":   s.cfg.GatewaySocket != "",
+		"tls_enabled":      s.cfg.TLSAutoSelfSigned || (s.cfg.TLSCertFile != "" && s.cfg.TLSKeyFile != ""),
+	}, nil)
 }
 
 type credentials struct {
@@ -448,12 +526,12 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e)
 		return
 	}
-	s.hub.disconnect(sid)
-	s.mu.RLock()
-	if s.flow != nil && (sid == "" || s.flow.owner == sid) {
-		s.flow.cancel()
+	s.disconnectAdmin(sid)
+	s.profiles.mu.RLock()
+	for _, p := range s.profiles.running {
+		p.server.disconnectAdmin(sid)
 	}
-	s.mu.RUnlock()
+	s.profiles.mu.RUnlock()
 	w.Header().Del("Set-Cookie")
 	cookiePath := auth.CookiePath(r.Context())
 	for _, name := range []string{auth.CookieName, "csrf_token"} {

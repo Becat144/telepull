@@ -1,0 +1,58 @@
+.queue-panel { container: queue / inline-size }
+.queue-select { display: none }
+.toolbar select { flex: none; min-width: 124px; white-space: nowrap }
+.toolbar .search { max-width: 240px; min-width: 160px; flex-shrink: 1 }
+.task-heading strong, .task-meta { overflow-wrap: anywhere }
+.task-footer { margin-top: 4px; gap: 4px 10px }
+.task-footer .tabular {
+  flex: 1 1 200px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-controls { gap: 4px; margin-left: auto }
+.task-assets { margin-top: 4px; gap: 6px }
+.task-assets .path-line { margin: 0; flex: 1 1 240px }
+.task-body > progress { margin: 6px 0 }
+.location-chip {
+  gap: 4px; max-width: min(100%, 190px); min-height: 23px; padding: 2px 7px;
+  color: var(--tele); background: var(--tele-pale); font-size: 12px;
+  border: none; border-radius: 7px; box-shadow: none;
+}
+.location-chip.cloud { color: var(--green); background: var(--mint) }
+.location-chip svg { width: 13px; height: 13px }
+.location-chip[aria-expanded=true] { outline: 1px solid currentColor }
+.task-details { display: grid; gap: 5px; margin-block: 5px; overflow-wrap: anywhere }
+.task-details .row { gap: 4px 12px }
+
+/* 宽屏把文件信息、传输进度和操作并排，附加说明独占下一行。 */
+@container queue (min-width: 790px) {
+  .task-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(270px, 34%) 154px;
+    gap: 3px 12px;
+    align-items: center;
+  }
+  .task-body > * { grid-column: 1 / -1 }
+  .task-body .task-heading, .task-footer { display: contents }
+  .task-heading .grow { grid-area: 1 / 1; min-width: 0 }
+  .task-heading > .pill { grid-area: 1 / 2 / 3; white-space: nowrap }
+  .task-body .task-meta { grid-area: 2 / 1; margin: 0; min-width: 0 }
+  .task-body > progress { grid-area: 1 / 3; margin: 0 }
+  .task-footer .tabular { grid-area: 1 / 3 / 3; margin: 0; flex: none }
+  progress + .task-footer .tabular { grid-row: 2 }
+  .task-controls { grid-area: 1 / 4 / 3; justify-content: flex-end }
+}
+
+@container queue (max-width: 1020px) {
+  .queue-tabs { display: none }
+  .queue-select { display: revert }
+}
+@container queue (max-width: 580px) {
+  .toolbar .search { order: 1; flex: 1 0 100%; max-width: none; min-width: 0 }
+  .toolbar select { flex: 1 1 0; min-width: 0; max-width: calc(50% - 5px) }
+  .selection:not(.active) { gap: 5px }
+  .selection .check-select { flex: none }
+  .selection > small { flex: 1; min-width: 140px }
+}

@@ -211,4 +211,15 @@ func TestOverwriteRedownloadSafetyAndGenreNFO(t *testing.T) {
 	if !bytes.Equal(gotBytes, replacementPayload) {
 		t.Fatal("覆盖重下后文件内容未更新为新校验文件")
 	}
+	supersededOrig := f.task(orig.ID)
+	if supersededOrig.SupersededByTaskID == nil || *supersededOrig.SupersededByTaskID != replaced.ID {
+		t.Fatalf("旧任务未标记 superseded_by_task_id=%d: %+v", replaced.ID, supersededOrig)
+	}
+	activeCompleted, err := f.DB.CompletedTasksBySource(replaced.SourceID)
+	must(t, err)
+	for _, item := range activeCompleted {
+		if item.ID == orig.ID {
+			t.Fatalf("CompletedTasksBySource 不应再返回已被替换的旧任务 #%d", orig.ID)
+		}
+	}
 }

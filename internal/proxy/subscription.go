@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -95,11 +96,67 @@ func MergeSubscriptionNodes(existing []Node, subscriptionID string, incoming []N
 	return merged, activeRemoved
 }
 
+// ParseSubscriptionUserInfo 解析标准 Subscription-Userinfo 响应头（如 upload=1; download=2; total=3; expire=4）。
+// 若响应头为空或不包含任何有效数值字段，则返回 nil。
+func ParseSubscriptionUserInfo(header string) *SubscriptionUserInfo {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return nil
+	}
+	var info SubscriptionUserInfo
+	parsed := false
+	for _, part := range strings.Split(header, ";") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(kv[0]))
+		valStr := strings.TrimSpace(kv[1])
+		if valStr == "" {
+			continue
+		}
+		val, err := strconv.ParseInt(valStr, 10, 64)
+		if err != nil {
+			fval, ferr := strconv.ParseFloat(valStr, 64)
+			if ferr != nil || fval < 0 {
+				continue
+			}
+			val = int64(fval)
+		}
+		if val < 0 {
+			continue
+		}
+		switch key {
+		case "upload":
+			info.Upload = val
+			parsed = true
+		case "download":
+			info.Download = val
+			parsed = true
+		case "total":
+			info.Total = val
+			parsed = true
+		case "expire":
+			info.Expire = val
+			parsed = true
+		}
+	}
+	if !parsed {
+		return nil
+	}
+	return &info
+}
+
 // SubscriptionSummaryFrom 生成不含完整 URL 的脱敏订阅摘要。
 func (s Subscription) Summary() SubscriptionSummary {
 	host := ""
 	if u, err := url.Parse(s.URL); err == nil {
 		host = strings.ToLower(u.Hostname())
+	}
+	var userInfo *SubscriptionUserInfo
+	if s.UserInfo != nil {
+		cp := *s.UserInfo
+		userInfo = &cp
 	}
 	return SubscriptionSummary{
 		ID:                 s.ID,
@@ -111,5 +168,6 @@ func (s Subscription) Summary() SubscriptionSummary {
 		LastAttemptAt:      s.LastAttemptAt,
 		LastSuccessAt:      s.LastSuccessAt,
 		LastErrorCode:      s.LastErrorCode,
+		UserInfo:           userInfo,
 	}
 }

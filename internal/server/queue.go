@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/drive"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/media"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
@@ -29,6 +31,7 @@ func (s *Server) registerQueue(m *http.ServeMux) {
 	m.HandleFunc("POST /api/scans/preview", s.startScan)
 	m.HandleFunc("POST /api/scans/{id}/{action}", s.controlScan)
 	m.HandleFunc("GET /api/tasks", s.listTasks)
+	m.HandleFunc("GET /api/tasks/{id}/cover", s.taskCover)
 	m.HandleFunc("POST /api/tasks/batch", s.batchTasks)
 	m.HandleFunc("GET /api/tasks/{id}/siblings", s.listTaskSiblings)
 	m.HandleFunc("DELETE /api/tasks/{id}", s.deleteTask)
@@ -53,6 +56,9 @@ func queueID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	limit, offset := pagination(r)
+	if n, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && n >= 0 && n <= 500000000 {
+		offset = n
+	}
 	q := r.URL.Query()
 	var source int64
 	if raw := q.Get("source_id"); raw != "" {
@@ -64,10 +70,70 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	items, total, err := s.db.TaskPageFiltered(q.Get("scope"), q.Get("status"), source, strings.TrimSpace(q.Get("q")), limit, offset)
-	if items == nil {
-		items = []store.Task{}
+	type taskView struct {
+		store.Task
+		Destination taskDestination `json:"destination"`
 	}
-	respond(w, M{"items": items, "total": total}, err)
+	views := make([]taskView, 0, len(items))
+	var cfg drive.Config
+	var configErr error
+	loaded := false
+	for _, item := range items {
+		if !loaded && item.FinalPath == "" && item.Status != "completed" && item.Status != "cancelled" {
+			cfg, configErr = s.driveService().Load()
+			loaded = true
+		}
+		views = append(views, taskView{item, destinationForTask(item, cfg, configErr)})
+	}
+	respond(w, M{"items": views, "total": total}, err)
+}
+
+type taskDestination struct {
+	Path     string `json:"path,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Account  string `json:"account,omitempty"`
+	Issue    string `json:"issue,omitempty"`
+}
+
+// 已归档任务只认实际地址。直传重试沿用原绑定，不能按当前订阅分配推断历史。
+func destinationForTask(t store.Task, cfg drive.Config, configErr error) taskDestination {
+	if t.FinalPath != "" || t.Status == "completed" {
+		return taskDestination{Path: t.FinalPath}
+	}
+	if t.Status == "cancelled" {
+		return taskDestination{Issue: "任务已取消，未保存文件"}
+	}
+	if configErr != nil {
+		return taskDestination{Issue: "无法读取网盘配置"}
+	}
+	id := ""
+	if t.BoundDriveID != nil {
+		id = *t.BoundDriveID
+		if id == "" {
+			return taskDestination{Issue: "网盘任务绑定无效"}
+		}
+	} else if t.IntendedFinalPath != "" {
+		return taskDestination{Path: t.IntendedFinalPath}
+	} else if t.Status != "downloading" && t.Status != "moving" {
+		var err error
+		id, err = cfg.SourceDestination(t.SourceID)
+		if err != nil {
+			return taskDestination{Issue: "订阅的网盘账号配置冲突"}
+		}
+	}
+	if id == "" {
+		return taskDestination{Path: t.EffectiveTargetDir(store.Source{TargetDir: t.SourceTargetDir})}
+	}
+	for _, account := range cfg.Accounts {
+		if account.ID == id {
+			dest := taskDestination{Provider: account.Provider, Account: account.Email}
+			if account.Provider == drive.ProviderGoogle {
+				dest.Path = account.FolderURL()
+			}
+			return dest
+		}
+	}
+	return taskDestination{Issue: "原直传网盘账号已断开，请恢复授权"}
 }
 
 func (s *Server) listTaskSiblings(w http.ResponseWriter, r *http.Request) {
@@ -87,24 +153,56 @@ type deleteTaskOptions struct {
 	ClearDedup  bool `json:"clear_dedup"`
 }
 
-func (s *Server) removeOneTaskRecord(ctx context.Context, id int64, opts deleteTaskOptions) error {
+type ownershipConflictError struct {
+	message string
+}
+
+func (e ownershipConflictError) Error() string { return e.message }
+
+func (s *Server) removeOneTaskRecord(ctx context.Context, id int64, opts deleteTaskOptions) (media.RemoveResult, error) {
+	var res media.RemoveResult
 	a, err := s.db.Task(id)
 	if err != nil {
-		return err
+		return res, err
 	}
 	if a.Status != "completed" && a.Status != "cancelled" && a.Status != "failed" {
-		return errors.New("仅允许删除已完成、已取消或已失败的任务记录")
+		return res, errors.New("仅允许删除已完成、已取消或已失败的任务记录")
 	}
 	if opts.DeleteFiles && a.FinalPath != "" {
+		if a.SupersededByTaskID != nil {
+			return res, ownershipConflictError{
+				message: fmt.Sprintf("该历史记录已被任务 #%d 替换，不能删除当前有效归档文件；若仅清理历史记录请取消勾选删除本地文件", *a.SupersededByTaskID),
+			}
+		}
+		ownerID, err := s.db.ActiveOwnerForPath(a.FinalPath, a.ID)
+		if err != nil {
+			return res, err
+		}
+		if ownerID > 0 {
+			return res, ownershipConflictError{
+				message: fmt.Sprintf("该路径当前归属于任务 #%d，已阻止删除本地文件", ownerID),
+			}
+		}
 		src, err := s.db.Source(a.SourceID)
 		if err != nil {
-			return err
+			return res, err
 		}
-		if err := media.RemoveTaskFiles(a, src, s.cfg.AllowedRoots); err != nil {
-			return err
+		res, err = media.RemoveTaskFiles(a, src, s.cfg.AllowedRoots)
+		if err != nil {
+			return res, err
+		}
+		if len(res.Warnings) > 0 {
+			_ = s.db.Write(ctx, func(tx *store.Tx) error {
+				return tx.Audit(store.AuditLog{
+					Level:    "warn",
+					Category: "media",
+					TaskID:   &a.ID,
+					Message:  strings.Join(res.Warnings, "；"),
+				})
+			})
 		}
 	}
-	return s.db.Write(ctx, func(tx *store.Tx) error {
+	err = s.db.Write(ctx, func(tx *store.Tx) error {
 		if opts.ClearDedup {
 			if err := tx.DeleteDownloadedByMsg(a.AccountID, a.PeerKey, a.MsgID); err != nil {
 				return err
@@ -112,6 +210,7 @@ func (s *Server) removeOneTaskRecord(ctx context.Context, id int64, opts deleteT
 		}
 		return tx.DeleteTask(id)
 	})
+	return res, err
 }
 
 func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
@@ -126,13 +225,24 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	err := s.removeOneTaskRecord(r.Context(), id, opts)
-	if err == nil {
-		if counts, e := s.db.TaskCounts(); e == nil {
-			s.hub.broadcast("task_status", M{"counts": counts})
+	res, err := s.removeOneTaskRecord(r.Context(), id, opts)
+	if err != nil {
+		var conflict ownershipConflictError
+		if errors.As(err, &conflict) {
+			failCode(w, 409, "file_superseded", conflict.Error())
+			return
 		}
+		fail(w, 400, err)
+		return
 	}
-	respond(w, nil, err)
+	if counts, e := s.db.TaskCounts(); e == nil {
+		s.hub.broadcast("task_status", M{"counts": counts})
+	}
+	out := M{"ok": true}
+	if len(res.Warnings) > 0 {
+		out["warnings"] = res.Warnings
+	}
+	respond(w, out, nil)
 }
 
 type taskOptions struct {
@@ -210,6 +320,15 @@ func (s *Server) changeTask(ctx context.Context, id int64, action string, opts t
 			return err
 		}
 		return s.dl.Assets.RegenerateAssets(ctx, id)
+	case "refresh-media":
+		a, err := s.db.Task(id)
+		if err != nil {
+			return err
+		}
+		if a.Status != "completed" {
+			return store.ErrStale
+		}
+		return s.enqueueImmediateMediaRefresh(ctx, a)
 	default:
 		return errors.New("不支持的任务操作")
 	}
@@ -323,7 +442,15 @@ func (s *Server) batchTasks(w http.ResponseWriter, r *http.Request) {
 		seen[id] = true
 	}
 	var affected int64
+	succeededIDs := make([]int64, 0)
 	failures := map[int64]string{}
+	failedList := make([]M, 0)
+	warnings := map[int64][]string{}
+	recordFail := func(id int64, msg string) {
+		redacted := redact.RedactString(msg)
+		failures[id] = redacted
+		failedList = append(failedList, M{"id": id, "message": redacted})
+	}
 	var err error
 	switch input.Action {
 	case "clear_completed":
@@ -337,10 +464,15 @@ func (s *Server) batchTasks(w http.ResponseWriter, r *http.Request) {
 			if err = r.Context().Err(); err != nil {
 				break
 			}
-			if e := s.removeOneTaskRecord(r.Context(), id, deleteTaskOptions{DeleteFiles: input.DeleteFiles, ClearDedup: input.ClearDedup}); e != nil {
-				failures[id] = redact.RedactString(e.Error())
+			res, e := s.removeOneTaskRecord(r.Context(), id, deleteTaskOptions{DeleteFiles: input.DeleteFiles, ClearDedup: input.ClearDedup})
+			if e != nil {
+				recordFail(id, e.Error())
 			} else {
 				affected++
+				succeededIDs = append(succeededIDs, id)
+				if len(res.Warnings) > 0 {
+					warnings[id] = res.Warnings
+				}
 			}
 		}
 	case "redownload_failed", "retry_failed":
@@ -359,17 +491,18 @@ func (s *Server) batchTasks(w http.ResponseWriter, r *http.Request) {
 				}
 				task, e := s.db.Task(id)
 				if e != nil {
-					failures[id] = redact.RedactString(e.Error())
+					recordFail(id, e.Error())
 					continue
 				}
 				if task.Status != "failed" {
-					failures[id] = redact.RedactString(store.ErrStale.Error())
+					recordFail(id, store.ErrStale.Error())
 					continue
 				}
 				if e := s.changeTask(r.Context(), id, actName, taskOptions{}); e != nil {
-					failures[id] = redact.RedactString(e.Error())
+					recordFail(id, e.Error())
 				} else {
 					affected++
+					succeededIDs = append(succeededIDs, id)
 				}
 			}
 		}
@@ -379,11 +512,16 @@ func (s *Server) batchTasks(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			if e := s.changeTask(r.Context(), id, input.Action, taskOptions{Immediate: input.Immediate, Strategy: input.Strategy}); e != nil {
-				failures[id] = redact.RedactString(e.Error())
+				recordFail(id, e.Error())
 			} else {
 				affected++
+				succeededIDs = append(succeededIDs, id)
 			}
 		}
 	}
-	respond(w, M{"affected": affected, "errors": failures}, err)
+	out := M{"affected": affected, "succeeded_ids": succeededIDs, "errors": failures, "failed": failedList}
+	if len(warnings) > 0 {
+		out["warnings"] = warnings
+	}
+	respond(w, out, err)
 }

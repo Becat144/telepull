@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/drive"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/poller"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/ruleengine"
@@ -40,6 +41,9 @@ func (s *Server) checkMissing(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			after = d.ID
+			if drive.IsRemote(d.FinalPath) {
+				continue
+			}
 			// 未授权、卷离线或权限不足时不能认定为文件缺失。
 			real, err := config.ValidateAllowedPath(d.FinalPath, s.cfg.AllowedRoots)
 			if err != nil || real != filepath.Clean(d.FinalPath) {

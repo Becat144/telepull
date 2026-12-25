@@ -21,6 +21,7 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/media"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/poller"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/ruleengine"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/scanner"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
@@ -38,10 +39,11 @@ func validateArchive(mode, template string, rule ruleengine.Rule) error {
 
 type sourceView struct {
 	store.Source
-	Lag        int64                    `json:"actual_poll_lag_sec"`
-	Rules      json.RawMessage          `json:"filter_rules"`
-	Routing    ruleengine.RoutingConfig `json:"routing"`
-	ContextTag *store.ContextTagState   `json:"context_tag,omitempty"`
+	Lag           int64                    `json:"actual_poll_lag_sec"`
+	Rules         json.RawMessage          `json:"filter_rules"`
+	Routing       ruleengine.RoutingConfig `json:"routing"`
+	ContextTag    *store.ContextTagState   `json:"context_tag,omitempty"`
+	InitialScanID int64                    `json:"initial_scan_id,omitempty"`
 }
 
 func (s *Server) sourceView(a store.Source) sourceView {
@@ -60,7 +62,7 @@ func (s *Server) sourceView(a store.Source) sourceView {
 			ctxTag = &parsed
 		}
 	}
-	return sourceView{a, s.poller.ActualPollLagSec(a.ID), rules, routing, ctxTag}
+	return sourceView{Source: a, Lag: s.poller.ActualPollLagSec(a.ID), Rules: rules, Routing: routing, ContextTag: ctxTag}
 }
 
 func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +85,8 @@ type sourceInput struct {
 	NamingTemplate  *string                   `json:"naming_template"`
 	Rules           json.RawMessage           `json:"filter_rules"`
 	Routing         *ruleengine.RoutingConfig `json:"routing"`
+	InitialSyncMode string                    `json:"initial_sync_mode"`
+	InitialRecent   int64                     `json:"initial_recent"`
 }
 
 func (s *Server) saveSource(w http.ResponseWriter, r *http.Request) {
@@ -158,6 +162,16 @@ func (s *Server) saveSource(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
+	if r.Method == "POST" {
+		if in.InitialSyncMode != "" && in.InitialSyncMode != "from_now" && in.InitialSyncMode != "recent_n" {
+			fail(w, 400, errors.New("首次同步方式无效"))
+			return
+		}
+		if in.InitialSyncMode == "recent_n" && (in.InitialRecent < 0 || in.InitialRecent > 5000) {
+			fail(w, 400, errors.New("首次补扫条数应在 1 至 5000 之间"))
+			return
+		}
+	}
 	err = s.db.Write(r.Context(), func(tx *store.Tx) error {
 		current, e := tx.SourceByPeer(a.AccountID, a.PeerKey)
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
@@ -186,7 +200,22 @@ func (s *Server) saveSource(w http.ResponseWriter, r *http.Request) {
 	}
 	s.poller.ReloadSources()
 	a, err = s.db.Source(a.ID)
-	respond(w, s.sourceView(a), err)
+	view := s.sourceView(a)
+	if err == nil && r.Method == "POST" && in.InitialSyncMode == "recent_n" && s.sessions != nil && s.scanner != nil {
+		recent := in.InitialRecent
+		if recent <= 0 {
+			recent = 50
+		}
+		if scanID, scanErr := s.scanner.StartScan(r.Context(), scanner.Request{SourceID: a.ID, Mode: "recent_n", Recent: recent}); scanErr == nil {
+			view.InitialScanID = scanID
+			if j, e := s.db.ScanJob(scanID); e == nil {
+				s.scanEvent(j)
+			}
+		} else {
+			s.audit("scan", scanErr)
+		}
+	}
+	respond(w, view, err)
 }
 
 func (s *Server) validateSource(a *store.Source) error {

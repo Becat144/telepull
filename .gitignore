@@ -21,5 +21,8 @@
 *.db-shm
 *.log
 *.env
+.env.build
 .DS_Store
 Thumbs.db
+__pycache__/
+*.pyc

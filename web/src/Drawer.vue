@@ -14,6 +14,8 @@ let velocity = 0
 let rafId = 0
 let closingTimer = 0
 let reopenGuardTimer = 0
+let openFrame = 0
+let dragResetTimer = 0
 let isClosing = false
 let wasDragged = false
 
@@ -225,7 +227,8 @@ function finishPointer(e: PointerEvent) {
   if (!wasActiveDrag) return
 
   wasDragged = true
-  window.setTimeout(() => { wasDragged = false }, 40)
+  window.clearTimeout(dragResetTimer)
+  dragResetTimer = window.setTimeout(() => { wasDragged = false }, 40)
 
   const now = performance.now()
   samples.push({ x: e.clientX, t: now })
@@ -262,8 +265,12 @@ onMounted(() => {
   if (prefersReducedMotion()) {
     el.style.opacity = '0'
     el.style.transition = 'opacity 160ms ease'
-    requestAnimationFrame(() => {
-      if (dialog.value) dialog.value.style.opacity = '1'
+    openFrame = requestAnimationFrame(() => {
+      openFrame = 0
+      if (dialog.value) {
+        dialog.value.style.opacity = '1'
+        dialog.value.style.transition = ''
+      }
     })
     return
   }
@@ -274,8 +281,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopSpring()
+  if (openFrame) cancelAnimationFrame(openFrame)
   window.clearTimeout(closingTimer)
   window.clearTimeout(reopenGuardTimer)
+  window.clearTimeout(dragResetTimer)
 })
 </script>
 <template>

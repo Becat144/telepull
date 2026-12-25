@@ -64,6 +64,10 @@ type DownloadBatchRequest struct {
 	Items          []DownloadItem
 	Limit, Threads int
 	CanContinue    bool
+	// 非空时只传递单个任务的顺序数据，回调返回前不能复用缓冲区。
+	Stream      func(context.Context, []byte) error
+	Cache       StreamCache
+	DiskReserve uint64
 }
 
 type TaskProgress struct{ TaskID, Bytes int64 }
