@@ -102,11 +102,11 @@
 
 ## 5. 第五步：登录管理台、配置代理与扫码绑定 Telegram
 
-1. 通过浏览器打开反向代理 HTTPS 地址（或局域网 `http://群晖IP:18880/`），输入安装向导设置的 **管理员密码** 登录。
+1. 通过浏览器打开反向代理 HTTPS 地址（或局域网 `http://群晖IP:18880/`；若使用纯 HTTP，登录页会提示风险并需勾选「我处于可信局域网，已知晓明文传输风险并确认继续登录」后才能提交），输入安装向导设置的 **管理员密码** 登录。
 2. **检查网络与代理**：
    - 进入 **「系统设置 → 网络与代理」**，可在 **外部代理** 与 **内置代理** 两种模式间切换：
      - 外部代理：填入 SOCKS5 / HTTP(S) 代理（支持用户名与密码加密存储，密码保存后不会回显）。
-     - 内置代理（标准包自带 `bin/sing-box`）：支持导入 **VLESS / VMess / Trojan / Shadowsocks (SS) / Hysteria2 / SOCKS / HTTP** 节点链接及 **Base64 订阅**，由主服务通过独立子进程启动并在本地回环提供认证 SOCKS5，无需额外开放群晖防火墙端口。若使用不含 `bin/sing-box` 的 Lite 轻量包，可通过 `SING_BOX_BIN` 环境变量指向受信任的 `sing-box` 可执行文件。
+     - 内置代理（标准包自带 `bin/sing-box`）：支持导入 **VLESS / VMess / Trojan / Shadowsocks (SS) / Hysteria2 / AnyTLS / SOCKS / HTTP** 节点链接、**Base64 订阅**及 **Mihomo / Clash YAML 配置与订阅**，由主服务通过独立子进程启动并在本地回环提供认证 SOCKS5，无需额外开放群晖防火墙端口。若使用不含 `bin/sing-box` 的 Lite 轻量包，可通过 `SING_BOX_BIN` 环境变量指向受信任的 `sing-box` 可执行文件。
    - 点击 **「测试连通性」** 与 **「代理测速」**，确认 Telegram 数据中心握手与延迟正常后点击 **「保存」**。
 3. **扫码登录 Telegram（默认仅需 1 次）**：
    - 进入 **「系统设置 → Telegram 账号」**，点击 **「二维码登录」**（也支持手机号验证码登录，或上传未设本地锁屏密码的 Telegram Desktop `tdata` 目录）。
@@ -211,6 +211,10 @@ sudo -u sc-tg-syno-dl bash -c '
 默认端口 `18880` 与 DSM 桌面图标、防火墙规则配套。如确有端口冲突需改用其他端口，可在停用套件后创建 `/var/packages/tg-syno-dl/var/state/service.env`（属主设为 `sc-tg-syno-dl`）：
 ```ini
 SERVICE_PORT=18881
+# 可选：收紧监听地址（如已配置本机 HTTPS 反向代理，可设为 127.0.0.1 仅允许本机访问）
+# LISTEN_ADDR=127.0.0.1
+# 可选：启用内置临时自签 HTTPS（true/false，仅建议内网测试）
+# TLS_AUTO_SELF_SIGNED=false
 # 可选：冒号分隔的额外已授权绝对路径
 # EXTRA_SHARE_PATHS=/volume2/archive:/volumeUSB1/usbshare
 ```

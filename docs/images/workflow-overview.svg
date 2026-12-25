@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 410" width="1200" height="410" role="img" aria-label="TelePull 全链路工作流程图">
+  <defs>
+    <linearGradient id="canvasBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#EFF6FF"/>
+    </linearGradient>
+    <linearGradient id="arrowGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-6%" y="-6%" width="112%" height="118%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.07"/>
+    </filter>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="410" rx="20" fill="url(#canvasBg)" stroke="#CBD5E1" stroke-width="1.2"/>
+
+  <!-- Header -->
+  <text x="600" y="44" text-anchor="middle" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="22" font-weight="800">TelePull 全链路工作流程</text>
+  <text x="600" y="68" text-anchor="middle" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">单一 Go + Vue 3 静态服务 · 免 Docker · 免申请 api_id / api_hash · 支持多账号并行</text>
+
+  <!-- Connector Arrows -->
+  <g stroke="url(#arrowGrad)" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="294" y1="226" x2="324" y2="226"/>
+    <polyline points="316,218 325,226 316,234"/>
+
+    <line x1="582" y1="226" x2="612" y2="226"/>
+    <polyline points="604,218 613,226 604,234"/>
+
+    <line x1="870" y1="226" x2="900" y2="226"/>
+    <polyline points="892,218 901,226 892,234"/>
+  </g>
+
+  <!-- Stage 1: Telegram Sources -->
+  <g transform="translate(36, 96)" filter="url(#cardShadow)">
+    <rect width="254" height="270" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="254" height="6" rx="3" fill="#0EA5E9"/>
+    <!-- Icon badge -->
+    <rect x="20" y="24" width="44" height="44" rx="12" fill="#E0F2FE"/>
+    <polygon points="30,46 54,34 48,57 41,51" fill="#0284C7"/>
+    <text x="76" y="44" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700">1. Telegram 来源</text>
+    <text x="76" y="62" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">多源接入 · 无需 API 凭证</text>
+
+    <!-- Items -->
+    <g transform="translate(20, 88)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" fill="#334155">
+      <rect x="0" y="0" width="214" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="17" r="4" fill="#0EA5E9"/>
+      <text x="28" y="22">频道 / 群组订阅与历史扫描</text>
+
+      <rect x="0" y="42" width="214" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="59" r="4" fill="#0EA5E9"/>
+      <text x="28" y="64">收藏夹 #标签 遥控器</text>
+
+      <rect x="0" y="84" width="214" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="101" r="4" fill="#0EA5E9"/>
+      <text x="28" y="106">多 Telegram 账号同时在线</text>
+
+      <rect x="0" y="126" width="214" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="143" r="4" fill="#0EA5E9"/>
+      <text x="28" y="148">单链接随手下 / 快捷指令</text>
+    </g>
+  </g>
+
+  <!-- Stage 2: TelePull Engine -->
+  <g transform="translate(324, 96)" filter="url(#cardShadow)">
+    <rect width="254" height="270" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="254" height="6" rx="3" fill="#2563EB"/>
+    <!-- Icon badge -->
+    <rect x="20" y="24" width="44" height="44" rx="12" fill="#DBEAFE"/>
+    <circle cx="42" cy="46" r="10" fill="none" stroke="#1D4ED8" stroke-width="3"/>
+    <circle cx="42" cy="46" r="3.5" fill="#1D4ED8"/>
+    <text x="76" y="44" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700">2. TelePull 引擎</text>
+    <text x="76" y="62" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">Go 核心 · 稳定断点续传</text>
+
+    <g transform="translate(20, 88)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" fill="#334155">
+      <rect x="0" y="0" width="214" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="17" r="4" fill="#2563EB"/>
+      <text x="28" y="22">tdl 下载核心 + 看门狗重连</text>
+
+      <rect x="0" y="42" width="214" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="59" r="4" fill="#2563EB"/>
+      <text x="28" y="64">内置 sing-box 代理与测速</text>
+
+      <rect x="0" y="84" width="214" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="101" r="4" fill="#2563EB"/>
+      <text x="28" y="106">#标签 OR/AND/NOT 路由</text>
+
+      <rect x="0" y="126" width="214" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="143" r="4" fill="#2563EB"/>
+      <text x="28" y="148">统一队列与跨账号去重</text>
+    </g>
+  </g>
+
+  <!-- Stage 3: Storage Targets -->
+  <g transform="translate(612, 96)" filter="url(#cardShadow)">
+    <rect width="254" height="270" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="254" height="6" rx="3" fill="#10B981"/>
+    <!-- Icon badge -->
+    <rect x="20" y="24" width="44" height="44" rx="12" fill="#D1FAE5"/>
+    <rect x="30" y="38" width="24" height="16" rx="4" fill="#059669"/>
+    <circle cx="48" cy="46" r="2.2" fill="#A7F3D0"/>
+    <text x="76" y="44" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700">3. 存储与保护</text>
+    <text x="76" y="62" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">本地 NAS · 云盘直传</text>
+
+    <g transform="translate(20, 88)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" fill="#334155">
+      <rect x="0" y="0" width="214" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="17" r="4" fill="#10B981"/>
+      <text x="28" y="22">跨共享目录直投 / 防覆盖</text>
+
+      <rect x="0" y="42" width="214" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="59" r="4" fill="#10B981"/>
+      <text x="28" y="64">同卷硬链接零额外占空间</text>
+
+      <rect x="0" y="84" width="214" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="101" r="4" fill="#10B981"/>
+      <text x="28" y="106">Google Drive 边下边传</text>
+
+      <rect x="0" y="126" width="214" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="143" r="4" fill="#10B981"/>
+      <text x="28" y="148">挂载卷掉线检测与暂停</text>
+    </g>
+  </g>
+
+  <!-- Stage 4: Media & Alerts -->
+  <g transform="translate(900, 96)" filter="url(#cardShadow)">
+    <rect width="264" height="270" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="264" height="6" rx="3" fill="#8B5CF6"/>
+    <!-- Icon badge -->
+    <rect x="20" y="24" width="44" height="44" rx="12" fill="#EDE9FE"/>
+    <polygon points="37,37 51,46 37,55" fill="#7C3AED"/>
+    <text x="76" y="44" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700">4. 影视与联动</text>
+    <text x="76" y="62" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">即下即看 · 实时推送</text>
+
+    <g transform="translate(20, 88)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" fill="#334155">
+      <rect x="0" y="0" width="224" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="17" r="4" fill="#8B5CF6"/>
+      <text x="28" y="22">自动生成 NFO 与海报封面</text>
+
+      <rect x="0" y="42" width="224" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="59" r="4" fill="#8B5CF6"/>
+      <text x="28" y="64">飞牛影视 / Emby / Jellyfin</text>
+
+      <rect x="0" y="84" width="224" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="101" r="4" fill="#8B5CF6"/>
+      <text x="28" y="106">入库自动刷新媒体库回调</text>
+
+      <rect x="0" y="126" width="224" height="34" rx="8" fill="#F8FAFC"/>
+      <circle cx="14" cy="143" r="4" fill="#8B5CF6"/>
+      <text x="28" y="148">TG Bot / 飞书 / 企微 / Bark</text>
+    </g>
+  </g>
+</svg>
