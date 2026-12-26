@@ -26,14 +26,14 @@
 
 ## 1. 第一步：确认群晖架构并选择安装包
 
-请从 [v2.5.1 正式版](https://github.com/Becat144/telepull/releases/tag/v2.5.1) 下载对应架构的 `.spk`，并[核对 SHA-256](releases.md#校验安装包)。要求 **DSM 7.0-40000 及以上**。v2.5.5、v2.5.6 的本地 `.fpk` 仅适用于飞牛 fnOS。
+请从 [v2.5.6 正式版](https://github.com/Becat144/telepull/releases/tag/v2.5.6) 下载对应架构的 `.spk`，并[核对 SHA-256](releases.md#校验安装包)。要求 **DSM 7.0-40000 及以上**。
 
-以下步骤使用 v2.5.1 的菜单名称。自行构建新版管理台时，请参照 [README 导航对照表](../README.md#界面预览与功能导览)。
+v2.5.6 使用新版工作台导航（从 v2.5.1 及更早版本升级时，可参照 [README 导航对照表](../README.md#界面预览与功能导览)）。
 
 | 安装包文件名 | 适用 CPU 架构 | 常见群晖代表机型 |
 | --- | --- | --- |
-| `tg-syno-dl-2.5.1-x86_64.spk` | Intel / AMD 64 位 (`x86_64`) | **Plus / xs+ / SA 系列及主流 x86 设备**：DS220+、DS224+、DS420+、DS423+、DS720+、DS723+、DS918+、DS920+、DS923+、DS1520+、DS1522+、DS1621+、DS1821+、SA6400 等 |
-| `tg-syno-dl-2.5.1-arm64.spk` | ARMv8 64 位 (`aarch64`) | **Value / J 系列 64 位 ARM 机型**：DS120j、DS124、DS218、DS218play、DS220j、DS223、DS223j、DS418、DS420j、DS423 等 |
+| `tg-syno-dl-2.5.6-x86_64.spk` | Intel / AMD 64 位 (`x86_64`) | **Plus / xs+ / SA 系列及主流 x86 设备**：DS220+、DS224+、DS420+、DS423+、DS720+、DS723+、DS918+、DS920+、DS923+、DS1520+、DS1522+、DS1621+、DS1821+、SA6400 等 |
+| `tg-syno-dl-2.5.6-arm64.spk` | ARMv8 64 位 (`aarch64`) | **Value / J 系列 64 位 ARM 机型**：DS120j、DS124、DS218、DS218play、DS220j、DS223、DS223j、DS418、DS420j、DS423 等 |
 
 - 如不确定机型架构，可在群晖开启 SSH 后执行 `uname -m`：输出 `x86_64` 选 `x86_64.spk`，输出 `aarch64` 选 `arm64.spk`。
 - 暂不支持 32 位老旧机型（`armv7l` / `i686`）或 DSM 6.2 系统。

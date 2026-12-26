@@ -4,7 +4,7 @@
 
 <br />
 
-[![Version](https://img.shields.io/badge/release-v2.5.1-1D63ED?style=flat-square)](docs/releases.md)
+[![Version](https://img.shields.io/badge/release-v2.5.6-1D63ED?style=flat-square)](docs/releases.md)
 [![fnOS](https://img.shields.io/badge/fnOS-1.2.0%2B%20(.fpk)-0EA5E9?style=flat-square)](#下载与版本信息)
 [![Synology](https://img.shields.io/badge/Synology-DSM%207%2B%20(.spk)-10B981?style=flat-square)](docs/synology-dsm7-guide.md)
 [![Arch](https://img.shields.io/badge/arch-x86__64%20%7C%20ARM64-6366F1?style=flat-square)](#构建双架构安装包)
@@ -37,9 +37,9 @@
 
 ## 界面预览与功能导览
 
-> 下方截图来自旧版管理台的 **Mock 演示模式**。使用 [v2.5.1 正式版](https://github.com/Becat144/telepull/releases/tag/v2.5.1) 时请对照右栏。当前源码和飞牛 v2.5.5、v2.5.6 本地构建使用新版工作台。
+> 下方截图来自 **v2.5.6 新版工作台（Mock 演示模式）**。从 v2.5.1 及更早版本升级时，可对照下表快速找到对应入口。
 
-| 想做什么 | 新版工作台 | v2.5.1 正式版 |
+| 想做什么 | 新版工作台 (v2.5.5+) | 旧版 (v2.5.1 及更早) |
 | --- | --- | --- |
 | 粘贴链接或导入清单 | 工作台 → 快速下载 / 批量导入 | 顶栏 → 链接下载 |
 | 管理当前账号的任务 | 下载任务 → 进行中 / 已完成 | 下载与文件 → 进行中 / 已完成 |
@@ -124,7 +124,7 @@
 
 ## 下载与版本信息
 
-从 **[GitHub Releases](https://github.com/Becat144/telepull/releases)** 下载正式安装包和同版校验清单。**[更新日志与下载信息页](docs/releases.md)** 分别列出 v2.5.1 双平台正式包和 v2.5.5、v2.5.6 飞牛本地构建的校验值。
+从 **[GitHub Releases](https://github.com/Becat144/telepull/releases)** 下载正式安装包和同版校验清单。**[更新日志与下载信息页](docs/releases.md)** 汇总了最新 `v2.5.6` 双平台正式包及历史版本的 SHA-256 校验值。
 
 | 平台 | 安装包命名格式 | 架构 | 适用系统 |
 | :--- | :--- | :--- | :--- |
