@@ -23,8 +23,11 @@
 | 文件名 | 平台 / 架构 | 大小 | SHA-256 |
 | :--- | :--- | :--- | :--- |
 | `tg-fnos-dl-2.5.0-x86.fpk` | 飞牛 fnOS · `x86_64` | 44.3 MB (46,423,413 B) | `2af4ece4e622d81bff1af9e70c2f11930fa8a18c2bd50bbdead0eaf5184e19db` |
+| `tg-fnos-dl-2.5.0-arm.fpk` | 飞牛 fnOS · `ARM64` | 40.3 MB (42,299,844 B) | `cf36508dd97975f70774c9d9ab54e4e09fce3528aa3ea5e948002cbd34e8aa91` |
+| `tg-syno-dl-2.5.0-x86_64.spk` | 群晖 DSM 7 · `x86_64` | 44.5 MB (46,643,200 B) | `790966df845a4e5445dce1e1ccdca23dc169861c9370b8c79a000e90c7c8e4e2` |
+| `tg-syno-dl-2.5.0-arm64.spk` | 群晖 DSM 7 · `ARM64` | 40.5 MB (42,506,240 B) | `9f468314c5dbbb6e6586e6b1cf8c40a4cb1732db04c907705e03ef8966f1976a` |
 
-> 其他架构（飞牛 `arm.fpk`、群晖 `x86_64.spk` / `arm64.spk`）可使用仓库中的构建脚本生成，详见 [README 构建双架构安装包](../README.md#构建双架构安装包)。
+> 完整校验文件 `SHA256SUMS.txt` 随 [v2.5.0 Release](https://github.com/Becat144/telepull/releases/tag/v2.5.0) 一并提供。
 
 ---
 
