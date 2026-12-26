@@ -2,15 +2,18 @@ package downloader
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/bwlimit"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/drive"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/proxy"
@@ -21,6 +24,13 @@ func (d *Downloader) Start(ctx context.Context) error {
 	if e := d.RecoverOnStartup(ctx); e != nil {
 		return e
 	}
+	if e := d.DB.ReconcileQuota(ctx); e != nil && d.OnError != nil {
+		d.OnError(e)
+	}
+	if e := d.DB.ReconcileTransferEvents(ctx); e != nil && d.OnError != nil {
+		d.OnError(e)
+	}
+	d.processCompletionActions(ctx)
 	nextCheck := time.Time{}
 	for ctx.Err() == nil {
 		if !time.Now().Before(nextCheck) {
@@ -47,7 +57,7 @@ func (d *Downloader) Start(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (d *Downloader) monitor(ctx context.Context, r engine.DownloadBatchRequest, cancel context.CancelFunc, reason *atomic.Int32, lastProgress *atomic.Int64, done chan struct{}) {
+func (d *Downloader) monitor(ctx context.Context, r engine.DownloadBatchRequest, cancel context.CancelFunc, reason *atomic.Int32, lastProgress, throttleWait *atomic.Int64, done chan struct{}) {
 	defer close(done)
 	paths := map[string]bool{r.Dir: true}
 	for _, v := range r.Items {
@@ -73,7 +83,12 @@ func (d *Downloader) monitor(ctx context.Context, r engine.DownloadBatchRequest,
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if d.StallTimeout > 0 && lastProgress != nil && time.Since(time.Unix(0, lastProgress.Load())) >= d.StallTimeout {
+			idle := time.Since(time.Unix(0, lastProgress.Load()))
+			if throttleWait != nil {
+				// 主动限速等待不计入停滞判定，避免低速大文件误触发看门狗。
+				idle -= time.Duration(throttleWait.Swap(0))
+			}
+			if d.StallTimeout > 0 && lastProgress != nil && idle >= d.StallTimeout {
 				reason.Store(3)
 				cancel()
 				return
@@ -100,14 +115,41 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 	if d.paused.Load() || (d.ProxyReady != nil && !d.ProxyReady()) {
 		return nil
 	}
+	// 分时段与完成后动作只拦领取，不写手动暂停标记，在途批次自然完成。
+	sched, e := d.DB.EffectiveSchedule(time.Now(), d.paused.Load())
+	if e != nil {
+		return e
+	}
+	gatePaused, e := d.DB.ClaimPaused()
+	if e != nil {
+		return e
+	}
+	if sched.Mode == "paused" || gatePaused {
+		// 停止领取期间仍定期对账终态并检查完成后动作。
+		if time.Since(d.lastExtMaintain) >= d.CheckInterval {
+			d.lastExtMaintain = time.Now()
+			d.processCompletionActions(ctx)
+		}
+		return nil
+	}
 	cfg, e := d.driveConfig()
 	if e != nil {
 		return e
 	}
 	r, dest, e := d.claimFor(ctx, cfg)
-	if e != nil || len(r.Items) == 0 {
+	if e != nil {
 		return e
 	}
+	if len(r.Items) == 0 {
+		// 空轮也定期对账终态事件与额度，覆盖恢复等旁路完成路径。
+		if time.Since(d.lastExtMaintain) >= d.CheckInterval {
+			d.lastExtMaintain = time.Now()
+			d.reconcileExtState(ctx)
+			d.processCompletionActions(ctx)
+		}
+		return nil
+	}
+	d.refreshBandwidth(sched)
 	id := r.Items[0].Task.Fence().BatchID
 	c, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -122,7 +164,7 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 	fences := make(map[int64]store.Fence)
 	prevBytes := make(map[int64]int64)
 	var progressMu sync.Mutex
-	var lastProgress atomic.Int64
+	var lastProgress, throttleWait atomic.Int64
 	lastProgress.Store(time.Now().UnixNano())
 	for _, v := range r.Items {
 		fences[v.Task.ID] = v.Task.Fence()
@@ -130,17 +172,40 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 	done := make(chan struct{})
 	var reason atomic.Int32
 	start := time.Now()
+	transferKind := "download"
+	if dest != "" {
+		transferKind = "upload"
+	}
+	recordProgress := func(task store.Task, seq, delta int64) {
+		err := d.DB.Write(context.WithoutCancel(ctx), func(tx *store.Tx) error {
+			return tx.RecordTransferProgress(task, transferKind, seq, delta)
+		})
+		if err != nil && d.OnError != nil {
+			d.OnError(err)
+		}
+	}
 	progress := func(p engine.TaskProgress) {
 		f, ok := fences[p.TaskID]
 		if !ok || p.Bytes < 0 {
 			return
 		}
 		progressMu.Lock()
-		if p.Bytes > prevBytes[p.TaskID] {
+		delta := p.Bytes - prevBytes[p.TaskID]
+		var recordTask store.Task
+		if delta > 0 {
 			prevBytes[p.TaskID] = p.Bytes
 			lastProgress.Store(time.Now().UnixNano())
+			for _, v := range r.Items {
+				if v.Task.ID == p.TaskID {
+					recordTask = v.Task
+					break
+				}
+			}
 		}
 		progressMu.Unlock()
+		if delta > 0 && recordTask.ID != 0 {
+			recordProgress(recordTask, p.Bytes, delta)
+		}
 		err := d.DB.Write(c, func(tx *store.Tx) error { return tx.Progress(f, p.Bytes) })
 		if err != nil && !errors.Is(err, store.ErrStale) && c.Err() == nil && d.OnError != nil {
 			d.OnError(err)
@@ -166,7 +231,41 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 		}
 	}
 	lastProgress.Store(time.Now().UnixNano())
-	go d.monitor(c, r, cancel, &reason, &lastProgress, done)
+	// 本地下载在有效限速大于 0 时挂接回环 SOCKS5 转发器，串联现有上游代理。
+	var fwd *bwlimit.Forwarder
+	var releaseUpstream func()
+	accountKey := strconv.FormatInt(first.AccountID, 10)
+	limited := d.coordinator().GlobalBucket.Rate() > 0 || d.coordinator().AccountBucket(accountKey).Rate() > 0
+	if !cloud && runErr == nil && limited {
+		upstream, release, e := d.upstreamProxy(c)
+		if e != nil {
+			runErr = e
+		} else {
+			releaseUpstream = release
+			fwd, runErr = bwlimit.StartForwarder(d.coordinator(), accountKey, upstream, func(wait time.Duration) {
+				throttleWait.Add(int64(wait))
+			})
+			if runErr == nil {
+				activeForwarders.Store(fwd, struct{}{})
+				r.DownloadProxy = fwd.ProxyURL()
+				r.BandwidthWait = func(wctx context.Context, n int) error {
+					waited, err := d.coordinator().Wait(wctx, accountKey, n)
+					throttleWait.Add(int64(waited))
+					return err
+				}
+			}
+		}
+	}
+	defer func() {
+		if fwd != nil {
+			_ = fwd.Close()
+			activeForwarders.Delete(fwd)
+		}
+		if releaseUpstream != nil {
+			releaseUpstream()
+		}
+	}()
+	go d.monitor(c, r, cancel, &reason, &lastProgress, &throttleWait, done)
 	if runErr == nil {
 		if cloud && upload.SHA != "" {
 			res.CompletedTaskIDs = []int64{first.ID}
@@ -234,6 +333,25 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 	if bytes > 0 && elapsed > 0 {
 		d.rate = 0.8*d.rate + 0.2*float64(bytes)/elapsed
 	}
+	// 智能并发按批次窗口观测：健康加档、停滞/限流减半并冷却。
+	adaptive, aErr := d.DB.Adaptive()
+	if aErr == nil && adaptive.Enabled && !cloud {
+		backlog := false
+		if counts, cErr := d.DB.TaskCounts(); cErr == nil {
+			backlog = counts["pending"] > 0
+		}
+		saturated := false
+		if rate := d.coordinator().GlobalBucket.Rate(); rate > 0 && d.rate >= float64(rate)*0.95 {
+			saturated = true
+		}
+		var flood *engine.FloodWaitError
+		stalled := reason.Load() == 3
+		isFlood := errors.As(runErr, &flood)
+		bps := d.rate
+		_ = d.DB.Write(ctx, func(tx *store.Tx) error {
+			return tx.ObserveAdaptive(time.Now(), bps, stalled, isFlood, backlog, saturated)
+		})
+	}
 	b, e := d.DB.Batch(id)
 	if e != nil {
 		return errors.Join(result, e)
@@ -256,7 +374,91 @@ func (d *Downloader) RunOnce(ctx context.Context) error {
 	if e == nil {
 		e = d.cleanBatch(b)
 	}
+	d.processCompletionActions(ctx)
 	return errors.Join(result, runErr, e)
+}
+
+// refreshBandwidth 在每次领取前同步全局桶与账号桶速率，缩容立即生效。
+func (d *Downloader) refreshBandwidth(sched store.EffectiveSchedule) {
+	if global, err := d.DB.GlobalMaxBPS(); err == nil {
+		d.coordinator().GlobalBucket.SetRate(global)
+	}
+	account, err := d.DB.AccountMaxBPS()
+	if err != nil {
+		return
+	}
+	schedBPS := int64(0)
+	if sched.Mode == "limited" {
+		schedBPS = sched.EffectiveBPS
+	}
+	effective := store.MinNonZero(account, schedBPS)
+	d.coordinator().AccountBucket(strconv.FormatInt(d.Sessions.UserID(), 10)).SetRate(effective)
+}
+
+// reconcileExtState 幂等补记终态事件并对账额度预留，重启与旁路完成均安全。
+func (d *Downloader) reconcileExtState(ctx context.Context) {
+	if e := d.DB.ReconcileQuota(ctx); e != nil && d.OnError != nil {
+		d.OnError(e)
+	}
+	if e := d.DB.ReconcileTransferEvents(ctx); e != nil && d.OnError != nil {
+		d.OnError(e)
+	}
+}
+
+// ProcessCompletionActions 扫描快照满足触发条件的完成后动作，逐动作执行并留回执。
+func (d *Downloader) ProcessCompletionActions(ctx context.Context) {
+	d.extMu.Lock()
+	defer d.extMu.Unlock()
+	d.reconcileExtState(ctx)
+	if d.OnCompletionActions == nil {
+		return
+	}
+	rules, err := d.DB.OpenCompletionActions()
+	if err != nil || len(rules) == 0 {
+		return
+	}
+	for _, rule := range rules {
+		if rule.AccountID != d.Sessions.UserID() {
+			continue
+		}
+		var claimed store.CompletionAction
+		var ready bool
+		err := d.DB.Write(ctx, func(tx *store.Tx) error {
+			var e error
+			claimed, ready, e = tx.ClaimCompletionAction(rule.ID)
+			return e
+		})
+		if err != nil || !ready {
+			continue
+		}
+		receipts := map[string]any{}
+		if claimed.ReceiptsJSON != "" && claimed.ReceiptsJSON != "{}" {
+			_ = json.Unmarshal([]byte(claimed.ReceiptsJSON), &receipts)
+		}
+		var actions []string
+		_ = json.Unmarshal([]byte(claimed.ActionsJSON), &actions)
+		done := true
+		for _, action := range actions {
+			if prev, ok := receipts[action].(map[string]any); ok && prev["status"] == "ok" {
+				continue
+			}
+			if err := d.OnCompletionActions(ctx, claimed, action); err != nil {
+				receipts[action] = map[string]any{"status": "failed", "error": err.Error(), "at": time.Now().Unix()}
+				done = false
+			} else {
+				receipts[action] = map[string]any{"status": "ok", "at": time.Now().Unix()}
+			}
+		}
+		if err := d.DB.Write(ctx, func(tx *store.Tx) error {
+			return tx.FinishCompletionAction(claimed.ID, receipts, done)
+		}); err != nil && d.OnError != nil {
+			d.OnError(err)
+		}
+	}
+}
+
+func (d *Downloader) processCompletionActions(ctx context.Context) {
+	d.ProcessCompletionActions(ctx)
 }
 
 func (d *Downloader) unfinished(ctx context.Context, a store.Task, cause error, aborted bool) error {
@@ -275,10 +477,10 @@ func (d *Downloader) unfinished(ctx context.Context, a store.Task, cause error, 
 		switch {
 		case current.PauseReason == "user":
 			return tx.Pause(f, "user")
-		case errors.Is(cause,errDriveMissing):
+		case errors.Is(cause, errDriveMissing):
 			failedFinal = true
 			failReason = errDriveMissing.Error()
-			return tx.Fail(f,"cloud_account_missing",failReason)
+			return tx.Fail(f, "cloud_account_missing", failReason)
 		case errors.Is(cause, errUnavailable):
 			return tx.Pause(f, "storage_unavailable")
 		case errors.Is(cause, proxy.ErrProxyUnavailable):
@@ -320,6 +522,7 @@ func (d *Downloader) unfinished(ctx context.Context, a store.Task, cause error, 
 	}
 	if failedFinal && d.OnTaskFailed != nil {
 		if latest, err := d.DB.Task(a.ID); err == nil {
+			d.recordTerminal(latest, "failed")
 			d.OnTaskFailed(latest, failReason)
 		}
 	}
@@ -346,9 +549,11 @@ func (d *Downloader) ResumeAvailable(ctx context.Context) error {
 		if a.PauseReason != "disk_low" && a.PauseReason != "storage_unavailable" {
 			continue
 		}
-		dest,err:=d.destination(cfg,a)
-		if err!=nil{return err}
-		if a.DownloadVerifiedAt == nil && dest!="" {
+		dest, err := d.destination(cfg, a)
+		if err != nil {
+			return err
+		}
+		if a.DownloadVerifiedAt == nil && dest != "" {
 			if cfg.Cache.Mode == "disk" && a.PauseReason == "disk_low" {
 				v, err := d.volume(d.tmp)
 				if err != nil || v.Free < d.Reserve || v.Free-d.Reserve < uint64(min(cfg.Cache.Bytes(), a.FileSize)) {
@@ -433,17 +638,41 @@ func (d *Downloader) CancelTask(ctx context.Context, id int64) error {
 	if e != nil {
 		return e
 	}
-	if e = d.DB.Write(ctx, func(tx *store.Tx) error { return tx.Cancel(a.Fence()) }); e != nil {
+	if e = d.DB.Write(ctx, func(tx *store.Tx) error {
+		if e := tx.Cancel(a.Fence()); e != nil {
+			return e
+		}
+		return tx.ReleaseQuota(id)
+	}); e != nil {
 		return e
 	}
 	if a.Status == "downloading" {
 		d.interrupt(a)
+		d.processCompletionActions(ctx)
 		return nil
 	}
 	if a.BatchID != nil {
-		return d.cleanup(a)
+		e = d.cleanup(a)
 	}
-	return nil
+	d.processCompletionActions(ctx)
+	return e
+}
+
+// recordTerminal 幂等补记任务终态事件与额度结算/释放。
+func (d *Downloader) recordTerminal(a store.Task, event string) {
+	kind := "download"
+	if drive.IsRemote(a.FinalPath) || drive.IsRemote(a.IntendedFinalPath) {
+		kind = "upload"
+	}
+	_ = d.DB.Write(context.Background(), func(tx *store.Tx) error {
+		if err := tx.RecordTransferTerminal(a, kind, event); err != nil {
+			return err
+		}
+		if event == "completed" {
+			return tx.SettleQuota(a.ID)
+		}
+		return tx.ReleaseQuota(a.ID)
+	})
 }
 
 func (d *Downloader) ResumeTask(ctx context.Context, id int64, reason string) error {
@@ -478,12 +707,16 @@ func (d *Downloader) RetryTask(ctx context.Context, id int64) error {
 	if a.Status != "failed" {
 		return store.ErrStale
 	}
-	if a.DownloadVerifiedAt==nil{
-		cloud,err:=d.cloudTask(a)
-		if err!=nil{return err}
-		if cloud{
-			_,err=d.DB.EnqueueOrRetryTx(ctx,store.EnqueueRequest{RetryID:id,VerifiedFence:a.Fence()})
-			if err!=nil{return err}
+	if a.DownloadVerifiedAt == nil {
+		cloud, err := d.cloudTask(a)
+		if err != nil {
+			return err
+		}
+		if cloud {
+			_, err = d.DB.EnqueueOrRetryTx(ctx, store.EnqueueRequest{RetryID: id, VerifiedFence: a.Fence()})
+			if err != nil {
+				return err
+			}
 			return d.cleanup(a)
 		}
 	}
@@ -551,15 +784,17 @@ func (d *Downloader) RedownloadTaskWithStrategy(ctx context.Context, id int64, s
 	if s.Deleted {
 		return 0, errors.New("请先重新添加该订阅源")
 	}
-	cloud,e:=d.cloudTask(a)
-	if e!=nil{return 0,e}
-	if !cloud{
+	cloud, e := d.cloudTask(a)
+	if e != nil {
+		return 0, e
+	}
+	if !cloud {
 		if _, e = d.taskTarget(ctx, a, s); e != nil {
 			return 0, e
 		}
 	}
-	if strategy=="overwrite" && (cloud||drive.IsRemote(a.FinalPath)){
-		return 0,errors.New("网盘重新下载仅支持保留原文件")
+	if strategy == "overwrite" && (cloud || drive.IsRemote(a.FinalPath)) {
+		return 0, errors.New("网盘重新下载仅支持保留原文件")
 	}
 	switch a.Status {
 	case "downloading", "paused":

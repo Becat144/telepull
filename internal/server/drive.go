@@ -1,11 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"sync"
@@ -96,21 +99,10 @@ func (s *Server) getDrive(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
-	// 仅返回公开展示字段，绝不回显 client secret 与 refresh token。
+	// 仅返回公开展示字段，绝不回显 client secret、refresh token、password 与 secret_key。
 	accounts := make([]M, 0, len(cfg.Accounts))
 	for _, acc := range cfg.Accounts {
-		srcIDs := acc.Sources
-		if srcIDs == nil {
-			srcIDs = []int64{}
-		}
-		accounts = append(accounts, M{
-			"id":         acc.ID,
-			"provider":   acc.Provider,
-			"email":      acc.Email,
-			"folder":     acc.Folder,
-			"folder_url": acc.FolderURL(),
-			"sources":    srcIDs,
-		})
+		accounts = append(accounts, driveStorageAccountView(acc))
 	}
 	srcItems := make([]M, 0, len(sources))
 	for _, src := range sources {
@@ -309,6 +301,21 @@ func (s *Server) putDriveCache(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putDriveAccount(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(body, &raw) == nil {
+		for _, k := range []string{"provider", "endpoint", "bucket", "username", "password", "access_key", "secret_key", "keep_secret", "folder", "region", "path_style", "email"} {
+			if _, ok := raw[k]; ok {
+				s.putDriveStorageAccount(w, r)
+				return
+			}
+		}
+	}
 	id := r.PathValue("id")
 	var req struct {
 		Sources []int64 `json:"sources"`

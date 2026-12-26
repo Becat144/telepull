@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { ArrowUpRight, CheckCircle2, CloudDownload, Link2, Search } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { ArrowUpRight, CheckCircle2, CloudDownload, FileUp, Link2, Search } from 'lucide-vue-next'
 import { bytes, duration, notify, post, refresh, run } from './api'
-import { layouts, type QuickLinkEntryResult, type QuickLinkItem } from './models'
+import { layouts, type QuickLinkEntryResult, type QuickLinkItem, type TaskImportPreviewItem } from './models'
 import Drawer from './Drawer.vue'
 import Directory from './Directory.vue'
 import { videoStorage } from './videoStorage'
@@ -20,6 +20,101 @@ const boost = ref(true)
 const busy = ref(false)
 const parsed = ref<QuickLinkItem[]>()
 const results = ref<QuickLinkEntryResult[]>()
+const activeTab = ref<'link' | 'import'>('link')
+
+// #09 任务文件批量导入（TXT / CSV / JSON）
+const importFormat = ref<'auto' | 'txt' | 'csv' | 'json'>('auto')
+const importContent = ref('')
+const importFileName = ref('')
+const importBusy = ref(false)
+const importPlan = ref<{
+  plan_id: string
+  revision: number
+  total: number
+  valid: number
+  duplicate: number
+  invalid: number
+  items: TaskImportPreviewItem[]
+}>()
+const importReceipt = ref<{ added: number; duplicate: number; failed: number }>()
+
+function makeRequestId() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
+  return 'imp-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+}
+
+async function onImportFileChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  if (file.size > 8 * 1024 * 1024) {
+    notify('导入文件过大（上限 8MB）', true)
+    input.value = ''
+    return
+  }
+  importContent.value = await file.text()
+  importFileName.value = file.name
+  if (importFormat.value === 'auto') {
+    const ext = file.name.split('.').pop()?.toLowerCase()
+    if (ext === 'txt' || ext === 'csv' || ext === 'json') importFormat.value = ext
+  }
+  importPlan.value = undefined
+  importReceipt.value = undefined
+  input.value = ''
+}
+
+function importItemStatus(it: TaskImportPreviewItem) {
+  return it.status || it.state || (it.error ? 'invalid' : 'valid')
+}
+function importItemLabel(it: TaskImportPreviewItem) {
+  const s = importItemStatus(it)
+  if (s === 'valid' || s === 'ready') return '有效'
+  if (s === 'duplicate') return '重复'
+  return '无效'
+}
+function importItemClass(it: TaskImportPreviewItem) {
+  const s = importItemStatus(it)
+  if (s === 'valid' || s === 'ready') return 'completed'
+  if (s === 'duplicate') return 'warn'
+  return 'failed'
+}
+const canCommitImport = computed(() => Boolean(importPlan.value && importPlan.value.valid > 0 && !importBusy.value))
+
+async function previewImport() {
+  if (!importContent.value.trim() || importBusy.value) return
+  importBusy.value = true
+  importReceipt.value = undefined
+  await run(async () => {
+    const res = await post<{
+      plan_id: string; revision: number; total: number; valid: number; duplicate: number; invalid: number; items: TaskImportPreviewItem[]
+    }>('task-imports', {
+      format: importFormat.value,
+      content: importContent.value,
+    })
+    importPlan.value = res
+    if (!res.valid) notify('预览完成：没有可入队的有效链接', true)
+  })
+  importBusy.value = false
+}
+
+async function commitImport() {
+  if (!importPlan.value || importBusy.value) return
+  importBusy.value = true
+  await run(async () => {
+    const res = await post<{ added: number; duplicate: number; failed: number }>(
+      `task-imports/${importPlan.value!.plan_id}/commit`,
+      { request_id: makeRequestId(), revision: importPlan.value!.revision },
+    )
+    importReceipt.value = res
+    await refresh()
+    notify(`批量导入完成：新增 ${res.added} 个任务，重复跳过 ${res.duplicate}，失败 ${res.failed}`, res.added === 0 && res.failed > 0)
+    if (res.added > 0) {
+      emit('close')
+      void router.push('/tasks')
+    }
+  })
+  importBusy.value = false
+}
 
 const entryStatusText: Record<QuickLinkEntryResult['status'], string> = {
   ready: '可入队',
@@ -95,8 +190,14 @@ function openShortcutSettings() {
 }
 </script>
 <template>
-  <Drawer title="单链接随手下" @close="emit('close')">
+  <Drawer :title="activeTab === 'link' ? '单链接随手下' : '批量导入任务'" @close="emit('close')">
     <div class="stack">
+      <nav class="tabs import-tabs" aria-label="下载方式">
+        <button type="button" :class="{ chosen: activeTab === 'link' }" @click="activeTab = 'link'"><Link2 />粘贴链接</button>
+        <button type="button" :class="{ chosen: activeTab === 'import' }" @click="activeTab = 'import'"><FileUp />文件批量导入 (TXT / CSV / JSON)</button>
+      </nav>
+
+      <template v-if="activeTab === 'link'">
       <div class="row split gap-8">
         <small class="grow">
           粘贴一条或多条 Telegram 视频链接（公开频道 <code>t.me/频道名/123</code> 或私有频道 <code>t.me/c/频道ID/78</code>），自动套用 #标签 分类归档。
@@ -178,19 +279,107 @@ function openShortcutSettings() {
           <small v-else class="mono path-line">{{ videoStorage(item.resolved_target).label }} · {{ item.resolved_target }}{{ item.matched_category ? ' / ' + item.matched_category : '' }} ({{ layouts[item.resolved_mode] || item.resolved_mode }})</small>
         </article>
       </div>
+      </template>
+
+      <div v-else class="stack import-box">
+        <small class="muted">
+          支持 TXT（每行一条链接，可附加优先级或 #分类）、CSV（首列链接）或 JSON 数组。预览确认无误后统一提交入队。
+        </small>
+        <div class="row gap-8 flex-wrap">
+          <label class="format-label">文件格式
+            <select v-model="importFormat" :disabled="importBusy">
+              <option value="auto">自动识别</option>
+              <option value="txt">TXT 纯文本</option>
+              <option value="csv">CSV 表格</option>
+              <option value="json">JSON</option>
+            </select>
+          </label>
+          <label class="button file-picker-btn" :class="{ disabled: importBusy }">
+            <FileUp />选择文件…
+            <input type="file" accept=".txt,.csv,.json,text/plain,text/csv,application/json" :disabled="importBusy" @change="onImportFileChange">
+          </label>
+          <span v-if="importFileName" class="pill">{{ importFileName }}</span>
+        </div>
+        <label>粘贴导入内容
+          <textarea
+            v-model="importContent"
+            rows="8"
+            class="mono import-textarea"
+            placeholder="https://t.me/example/101&#10;https://t.me/example/102"
+            @input="importPlan = undefined; importReceipt = undefined"
+          />
+        </label>
+
+        <div v-if="importPlan" class="inset stack tight preview-plan">
+          <div class="row gap-8 flex-wrap">
+            <span class="pill completed">有效 {{ importPlan.valid }}</span>
+            <span class="pill warn">重复 {{ importPlan.duplicate }}</span>
+            <span class="pill failed">无效 {{ importPlan.invalid }}</span>
+            <span class="push muted">共 {{ importPlan.total }} 条</span>
+          </div>
+          <div class="preview-table-wrap">
+            <table class="preview-table">
+              <thead>
+                <tr><th>行</th><th>链接 / 目标</th><th>分类/优先级</th><th>结果</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="(it, i) in importPlan.items.slice(0, 200)" :key="i">
+                  <td class="muted">{{ it.line ?? i + 1 }}</td>
+                  <td class="mono link-cell" :title="it.url || it.peer_key">{{ it.url || (it.peer_key ? it.peer_key + '/' + (it.msg_id || '') : '—') }}</td>
+                  <td class="muted">
+                    <span v-if="it.category">#{{ it.category }}</span>
+                    <span v-if="it.priority"> P{{ it.priority }}</span>
+                  </td>
+                  <td>
+                    <span class="pill" :class="importItemClass(it)">{{ importItemLabel(it) }}</span>
+                    <small v-if="it.error || it.reason" class="danger block-msg">{{ it.error || it.reason }}</small>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <small v-if="importPlan.items.length > 200" class="muted">仅展示前 200 条预览明细，提交时将处理全部有效项。</small>
+          </div>
+        </div>
+
+        <div v-if="importReceipt" class="notice ok">
+          <CheckCircle2 />上次提交回执：新增 {{ importReceipt.added }} 条，重复 {{ importReceipt.duplicate }} 条，失败 {{ importReceipt.failed }} 条。
+        </div>
+      </div>
     </div>
 
     <template #footer>
-      <button type="button" :disabled="busy || !links.trim()" @click="parse">
-        <Search />{{ busy && !parsed ? '解析中…' : '解析预览' }}
-      </button>
-      <button class="primary" type="button" :disabled="busy || !links.trim()" @click="submit">
-        <CloudDownload />{{ busy && parsed ? '入队中…' : '立即加入下载队列' }}
-      </button>
+      <template v-if="activeTab === 'link'">
+        <button type="button" :disabled="busy || !links.trim()" @click="parse">
+          <Search />{{ busy && !parsed ? '解析中…' : '解析预览' }}
+        </button>
+        <button class="primary" type="button" :disabled="busy || !links.trim()" @click="submit">
+          <CloudDownload />{{ busy && parsed ? '入队中…' : '立即加入下载队列' }}
+        </button>
+      </template>
+      <template v-else>
+        <button type="button" :disabled="importBusy || !importContent.trim()" @click="previewImport">
+          <Search />{{ importBusy && !importPlan ? '解析中…' : '解析预览' }}
+        </button>
+        <button class="primary" type="button" :disabled="!canCommitImport" @click="commitImport">
+          <CloudDownload />确认导入 {{ importPlan?.valid || 0 }} 条有效任务
+        </button>
+      </template>
     </template>
   </Drawer>
 </template>
 
 <style scoped>
 .link-code { font-size: 12px }
+.import-tabs button { font-size: 12.5px }
+.format-label { display: flex; flex-direction: column; gap: 4px; font-size: 12px }
+.file-picker-btn { position: relative; overflow: hidden; cursor: pointer; display: inline-flex; align-items: center; gap: 6px }
+.file-picker-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100% }
+.file-picker-btn.disabled { opacity: 0.5; pointer-events: none }
+.import-textarea { font-size: 12px }
+.preview-table-wrap { overflow-x: auto; max-height: 300px; overflow-y: auto; border: 0.5px solid var(--edge); border-radius: var(--radius-sm); background: var(--panel) }
+.preview-table { width: 100%; border-collapse: collapse; font-size: 12px }
+.preview-table th, .preview-table td { text-align: left; padding: 6px 8px; border-bottom: 0.5px solid var(--edge); vertical-align: top }
+.preview-table th { position: sticky; top: 0; background: var(--soft); font-weight: 600; white-space: nowrap }
+.link-cell { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.block-msg { display: block; margin-top: 2px }
 </style>

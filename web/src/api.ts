@@ -68,6 +68,9 @@ export async function api<T = unknown>(path: string, method = 'GET', body?: unkn
   return data as T
 }
 export const post = <T = unknown>(path: string, body: unknown = {}) => api<T>(path, 'POST', body)
+export const put = <T = unknown>(path: string, body: unknown = {}) => api<T>(path, 'PUT', body)
+export const patch = <T = unknown>(path: string, body: unknown = {}) => api<T>(path, 'PATCH', body)
+export const del = <T = unknown>(path: string, body?: unknown) => api<T>(path, 'DELETE', body)
 export function query(params: Record<string,string|number>) {
   const result = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) if (value !== '') result.set(key, String(value))

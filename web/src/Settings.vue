@@ -13,6 +13,8 @@ import Layout from './Layout.vue'
 import Rules from './Rules.vue'
 import Notifications from './Notifications.vue'
 import Logs from './Logs.vue'
+import ScheduleQuotaPanel from './ScheduleQuotaPanel.vue'
+import ConfigBackupPanel from './ConfigBackupPanel.vue'
 
 type Section = 'download' | 'notifications' | 'security' | 'logs'
 const props = withDefaults(defineProps<{ section?: Section }>(), { section: 'download' })
@@ -199,7 +201,8 @@ async function logout(all: boolean) {
     </div>
 
     <!-- 1. 下载与归档：常用开箱即用 + 高级按需折叠 -->
-    <form v-if="section === 'download' && values" class="stack" @submit.prevent="save">
+    <div v-if="section === 'download' && values" class="stack">
+    <form class="stack" @submit.prevent="save">
       <section class="panel stack">
         <div class="panel-head">
           <h2 class="heading-with-icon"><Gauge />常用下载与归档</h2>
@@ -285,6 +288,8 @@ async function logout(all: boolean) {
         <button class="primary" :disabled="busy">{{ busy ? '保存中…' : '保存下载与归档设置' }}</button>
       </div>
     </form>
+    <ScheduleQuotaPanel />
+    </div>
 
     <!-- 2. 通知与联动 -->
     <Notifications v-else-if="section === 'notifications'" />
@@ -362,6 +367,7 @@ async function logout(all: boolean) {
           </div>
         </form>
       </details>
+      <ConfigBackupPanel />
     </div>
 
     <!-- 4. 运行日志 -->

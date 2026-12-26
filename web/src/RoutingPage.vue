@@ -1,14 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { ChevronDown } from 'lucide-vue-next'
 import { api, notify, post, refresh, run } from './api'
 import { defaultRoutingConfig, type ReorgSummary, type Settings } from './models'
 import RoutingRules from './RoutingRules.vue'
 import ReorgDialog from './ReorgDialog.vue'
+import Rules from './Rules.vue'
+import RuleTemplatesPanel from './RuleTemplatesPanel.vue'
+import type { Rule } from './models'
 
 const values = ref<Settings>()
 const savedSnapshot = ref('')
 const busy = ref(false)
 const reorgPreview = ref<ReorgSummary>()
+const templateFilterRules = ref<Partial<Rule>>({})
+const showTemplateFilter = ref(false)
 
 const dirty = computed(() => Boolean(values.value && JSON.stringify(values.value.routing) !== savedSnapshot.value))
 
@@ -20,6 +26,7 @@ async function load() {
   }
   values.value = s
   savedSnapshot.value = JSON.stringify(s.routing)
+  templateFilterRules.value = { ...s.rule }
 }
 
 onMounted(() => run(load))
@@ -81,6 +88,22 @@ async function confirmGlobalReorg() {
         <button class="primary" :disabled="busy">{{ busy ? '保存中…' : '保存分类与路由规则' }}</button>
       </div>
     </form>
+
+    <details class="disclosure-panel template-filter-box" :open="showTemplateFilter" @toggle="showTemplateFilter = ($event.target as HTMLDetailsElement).open">
+      <summary>
+        <span>模板附带的物理过滤条件（可选）</span>
+        <span class="summary-meta">
+          <span class="pill">{{ Object.keys(templateFilterRules).length ? '自定义过滤' : '引用全局过滤' }}</span>
+          <ChevronDown class="disclosure-chevron" />
+        </span>
+      </summary>
+      <Rules v-model="templateFilterRules" override />
+    </details>
+
+    <RuleTemplatesPanel
+      :filter-rules="showTemplateFilter && Object.keys(templateFilterRules).length ? templateFilterRules : values?.rule"
+      :routing="values?.routing"
+    />
 
     <ReorgDialog
       :summary="reorgPreview"

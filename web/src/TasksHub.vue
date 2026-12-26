@@ -2,15 +2,16 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  CheckCircle2, CloudDownload, FileSearch, FolderSearch, FolderSync,
+  CheckCircle2, CloudDownload, Film, FileSearch, FolderSearch, FolderSync,
   Pause, Play, RefreshCw, RotateCcw, Trash2,
 } from 'lucide-vue-next'
 import { dashboard } from './api'
 import PageTabs, { type PageTabItem } from './PageTabs.vue'
 import Queue from './Queue.vue'
 import FileIndex from './FileIndex.vue'
+import MediaLibrary from './MediaLibrary.vue'
 
-type Tab = 'active' | 'history' | 'index'
+type Tab = 'active' | 'history' | 'library' | 'index'
 const props = withDefaults(defineProps<{ tab?: Tab }>(), { tab: 'active' })
 
 const route = useRoute()
@@ -42,6 +43,7 @@ const historyTotal = computed(() => {
 const tabs = computed<PageTabItem[]>(() => [
   { to: '/tasks', label: '进行中', icon: CloudDownload, count: activeTotal.value },
   { to: '/tasks/history', label: '已完成', icon: CheckCircle2, count: historyTotal.value },
+  { to: '/tasks/library', label: '媒体库', icon: Film },
   { to: '/tasks/index', label: '归档查缺', icon: FolderSearch },
 ])
 
@@ -80,13 +82,14 @@ const loading = computed(() => Boolean(queueRef.value?.loading))
         </button>
       </div>
 
-      <div v-else class="hub-actions">
+      <div v-else-if="tab === 'index'" class="hub-actions">
         <button :disabled="busy" @click="indexRef?.check()"><FileSearch />检查缺失文件</button>
         <button :disabled="busy" @click="indexRef?.previewReorg()"><FolderSync />按规则整理</button>
       </div>
     </div>
 
     <FileIndex v-if="tab === 'index'" ref="indexRef" embedded />
-    <Queue v-else ref="queueRef" embedded :forced-scope="tab" />
+    <Queue v-else-if="tab !== 'library'" ref="queueRef" embedded :forced-scope="tab" />
+    <MediaLibrary v-else />
   </div>
 </template>

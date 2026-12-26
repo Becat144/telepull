@@ -69,6 +69,13 @@ export const router = createRouter({
       props: { tab: 'index' },
       meta: { hub: 'tasks', groupTitle: '下载与文件' },
     },
+    {
+      path: '/tasks/library',
+      name: '媒体库',
+      component: TasksHub,
+      props: { tab: 'library' },
+      meta: { hub: 'tasks', groupTitle: '下载与文件' },
+    },
 
     // 订阅与扫描（订阅源 / 历史扫描）
     {
@@ -83,6 +90,20 @@ export const router = createRouter({
       name: '历史扫描',
       component: SourcesHub,
       props: { tab: 'scans' },
+      meta: { hub: 'sources', groupTitle: '订阅与扫描' },
+    },
+    {
+      path: '/sources/catalog',
+      name: '资源浏览',
+      component: SourcesHub,
+      props: { tab: 'catalog' },
+      meta: { hub: 'sources', groupTitle: '订阅与扫描' },
+    },
+    {
+      path: '/sources/skips',
+      name: '已跳过',
+      component: SourcesHub,
+      props: { tab: 'skips' },
       meta: { hub: 'sources', groupTitle: '订阅与扫描' },
     },
 

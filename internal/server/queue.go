@@ -69,7 +69,15 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	items, total, err := s.db.TaskPageFiltered(q.Get("scope"), q.Get("status"), source, strings.TrimSpace(q.Get("q")), limit, offset)
+	groupBy, groupKey := strings.TrimSpace(q.Get("group_by")), strings.TrimSpace(q.Get("group_key"))
+	if groupBy != "" && !validGroupBy(groupBy) {
+		fail(w, 400, errors.New("不支持的分组维度"))
+		return
+	}
+	if groupBy == "" {
+		groupKey = ""
+	}
+	items, total, err := s.db.TaskPageGrouped(q.Get("scope"), q.Get("status"), source, strings.TrimSpace(q.Get("q")), groupBy, groupKey, limit, offset)
 	type taskView struct {
 		store.Task
 		Destination taskDestination `json:"destination"`
@@ -208,9 +216,29 @@ func (s *Server) removeOneTaskRecord(ctx context.Context, id int64, opts deleteT
 			})
 		}
 	}
+	var deletedAssetID int64
+	if opts.DeleteFiles && a.FinalPath != "" {
+		if asset, e := s.db.AssetByPath(a.AccountID, a.FinalPath); e == nil {
+			deletedAssetID = asset.ID
+		}
+	}
 	err = s.db.Write(ctx, func(tx *store.Tx) error {
+		if deletedAssetID > 0 {
+			_ = tx.CancelPendingRepairs(deletedAssetID, "manual_delete")
+			_ = tx.MarkAssetState(deletedAssetID, "trashed", "", 0, 0, 0, 0)
+		}
 		if opts.ClearDedup {
 			if err := tx.DeleteDownloadedByMsg(a.AccountID, a.PeerKey, a.MsgID); err != nil {
+				return err
+			}
+			_ = tx.DeleteRetentionExclusion(a.AccountID, a.PeerKey, a.MsgID)
+		} else if opts.DeleteFiles {
+			if err := tx.UpsertRetentionExclusion(store.RetentionExclusion{
+				AccountID: a.AccountID,
+				PeerKey:   a.PeerKey,
+				MsgID:     a.MsgID,
+				Reason:    "manual_delete",
+			}); err != nil {
 				return err
 			}
 		}
@@ -252,7 +280,7 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 }
 
 type taskOptions struct {
-	Immediate bool   `json:"immediate"`
+	Immediate   bool   `json:"immediate"`
 	Priority    *int64 `json:"priority"`
 	Strategy    string `json:"strategy"`
 	Destination string `json:"destination"`

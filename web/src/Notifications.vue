@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { Bell, ChevronDown, Film, Send } from 'lucide-vue-next'
 import { api, post, run } from './api'
 import type { NotificationConfig } from './models'
+import BotCommandsPanel from './BotCommandsPanel.vue'
 
 const form = ref<NotificationConfig>()
 const keepSecrets = ref(true)
@@ -55,6 +56,7 @@ async function testSend() {
 }
 </script>
 <template>
+  <div class="stack">
   <form v-if="form" class="stack" @submit.prevent="save">
     <section class="panel stack">
       <div class="panel-head">
@@ -189,6 +191,8 @@ async function testSend() {
       </div>
     </section>
   </form>
+  <BotCommandsPanel />
+  </div>
 </template>
 
 <style scoped>

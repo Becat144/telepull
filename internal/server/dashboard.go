@@ -7,6 +7,7 @@ import (
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
 type volumeInfo struct {
@@ -74,6 +75,23 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	paused, e := s.db.DiskPaused()
 	volumes := s.volumes()
 	targetWritable := s.settings.DefaultTarget != "" && config.ProbeWritable(s.settings.DefaultTarget, s.cfg.AllowedRoots) == nil
+	// Wave 2A：调度生效策略、队列预估与智能并发摘要。
+	scheduleEffective, schedErr := s.db.EffectiveSchedule(time.Now(), s.paused.Load())
+	if schedErr != nil {
+		fail(w, 500, schedErr)
+		return
+	}
+	queueEstimate, estErr := s.db.QueueEstimate(time.Now())
+	if estErr != nil {
+		fail(w, 500, estErr)
+		return
+	}
+	adaptive, adaptErr := s.db.Adaptive()
+	if adaptErr != nil {
+		fail(w, 500, adaptErr)
+		return
+	}
+	claimPaused, _ := s.db.ClaimPaused()
 	respond(w, M{
 		"version": Version, "engine_mode": s.api.Mode(), "engine_ready": s.version != "",
 		"tdl_version": s.version, "ffmpeg_version": s.ffmpeg, "telegram": s.telegramStatus(),
@@ -81,6 +99,9 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		"storage": s.storage.snapshot(volumes, s.settings.MinFreeMB<<20),
 		"sources": items, "source_titles": sourceTitles, "flood_until": flood, "disk_paused": paused,
 		"download_paused": s.paused.Load(), "download_pausing": pausing, "download_resume_at": s.resumeAt.Load(),
+		"schedule_effective": scheduleEffective, "queue_estimate": queueEstimate,
+		"adaptive_concurrency": adaptive, "claim_paused": claimPaused,
+		"effective_limit": s.effectiveConcurrencyLocked(scheduleEffective, adaptive),
 		"onboarding": M{
 			"proxy_ok":           s.proxyReady(),
 			"telegram_online":    s.sessions != nil,
@@ -90,6 +111,18 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		},
 		"components": s.healthComponentsLocked(),
 	}, e)
+}
+
+// effectiveConcurrencyLocked 展示下一批次的实际并发上限（用户、时段与自适应的最小值）。
+func (s *Server) effectiveConcurrencyLocked(sched store.EffectiveSchedule, adaptive store.AdaptiveView) int {
+	limit := s.settings.Limit
+	if sched.EffectiveLimit > 0 && sched.EffectiveLimit < limit {
+		limit = sched.EffectiveLimit
+	}
+	if adaptive.Enabled && adaptive.CurrentLimit > 0 && adaptive.CurrentLimit < limit {
+		limit = adaptive.CurrentLimit
+	}
+	return max(limit, 1)
 }
 
 func (s *Server) logs(w http.ResponseWriter, r *http.Request) {

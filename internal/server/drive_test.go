@@ -134,7 +134,7 @@ func TestDriveAuthAndSecretRedaction(t *testing.T) {
 	if err := json.Unmarshal([]byte(b), &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Accounts) != 1 || got.Accounts[0].ID != "acc-1" || got.Accounts[0].FolderURL == "" || len(got.Providers) != 2 {
+	if len(got.Accounts) != 1 || got.Accounts[0].ID != "acc-1" || got.Accounts[0].FolderURL == "" || len(got.Providers) != 4 {
 		t.Fatalf("GET /api/drive 响应结构不符: %s", b)
 	}
 	if got.Accounts[0].Sources == nil {

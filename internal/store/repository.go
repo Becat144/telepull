@@ -169,14 +169,20 @@ func (tx *Tx) DeleteDialog(key string) error {
 }
 
 func (tx *Tx) SaveSource(v *Source) error {
+	if strings.TrimSpace(v.ScopeJSON) == "" {
+		v.ScopeJSON = "{}"
+	}
+	if strings.TrimSpace(v.AdPolicyJSON) == "" {
+		v.AdPolicyJSON = "{}"
+	}
 	return tx.saveID(&v.ID, `INSERT INTO sources (id,account_id,peer_key,peer_type,raw_peer_id,tdl_chat_arg,
     title,username,enabled,auto_watch,poll_interval_sec,watermark_initialized,
     last_seen_msg_id,last_polled_at,target_dir,media_mode,naming_template,filter_rules_json,
-    routing_rules_json,context_tag_json,is_system)
+    routing_rules_json,context_tag_json,is_system,scope_json,ad_policy_json)
  VALUES (NULLIF(:id,0),:account_id,:peer_key,:peer_type,:raw_peer_id,:tdl_chat_arg,
     :title,:username,:enabled,:auto_watch,:poll_interval_sec,:watermark_initialized,
     :last_seen_msg_id,:last_polled_at,:target_dir,:media_mode,:naming_template,:filter_rules_json,
-    :routing_rules_json,:context_tag_json,:is_system)
+    :routing_rules_json,:context_tag_json,:is_system,:scope_json,:ad_policy_json)
  ON CONFLICT(account_id,peer_key) DO UPDATE SET
     peer_type=excluded.peer_type,raw_peer_id=excluded.raw_peer_id,
     tdl_chat_arg=excluded.tdl_chat_arg,title=excluded.title,
@@ -185,6 +191,7 @@ func (tx *Tx) SaveSource(v *Source) error {
     target_dir=excluded.target_dir,media_mode=excluded.media_mode,
     naming_template=excluded.naming_template,filter_rules_json=excluded.filter_rules_json,
     routing_rules_json=excluded.routing_rules_json,
+    scope_json=excluded.scope_json,ad_policy_json=excluded.ad_policy_json,
     is_system=excluded.is_system,
     deleted=0,
     updated_at=unixepoch() RETURNING id`, v)

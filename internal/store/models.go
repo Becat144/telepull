@@ -41,6 +41,8 @@ type Source struct {
 	FilterRulesJSON      string `db:"filter_rules_json" json:"filter_rules_json"`
 	RoutingRulesJSON     string `db:"routing_rules_json" json:"routing_rules_json"`
 	ContextTagJSON       string `db:"context_tag_json" json:"-"`
+	ScopeJSON            string `db:"scope_json" json:"scope_json"`
+	AdPolicyJSON         string `db:"ad_policy_json" json:"ad_policy_json"`
 	UpdatedAt            int64  `db:"updated_at" json:"updated_at"`
 }
 
@@ -156,6 +158,10 @@ type Task struct {
 	NFOGenresJSON      string  `db:"nfo_genres_json" json:"nfo_genres_json"`
 	ExtraTagsJSON      string  `db:"extra_tags_json" json:"extra_tags_json"`
 	StallRetryCount    int64   `db:"stall_retry_count" json:"stall_retry_count"`
+	ManualRank         int64   `db:"manual_rank" json:"manual_rank"`
+	IntakeID           string  `db:"intake_id" json:"intake_id"`
+	CodecHint          string  `db:"codec_hint" json:"codec_hint"`
+	PoolID             int64   `db:"pool_id" json:"pool_id"`
 	CreatedAt          int64   `db:"created_at" json:"created_at"`
 	CompletedAt        *int64  `db:"completed_at" json:"completed_at"`
 }

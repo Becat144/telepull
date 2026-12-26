@@ -257,7 +257,7 @@ func TestIsRemoteAndUpsertAccount(t *testing.T) {
 		(Account{Provider: ProviderGoogle}).FolderURL() != "" {
 		t.Fatal("FolderURL 返回不符")
 	}
-	if len(Providers()) != 2 || BindingKey(42) != "drive_binding:42" {
+	if len(Providers()) != 4 || BindingKey(42) != "drive_binding:42" {
 		t.Fatal("Providers / BindingKey 不符")
 	}
 	id1, err := NewAccountID()
@@ -324,8 +324,9 @@ func TestBuiltinCredentialsFallback(t *testing.T) {
 		t.Fatalf("expected builtin onedrive creds, got %q / %q", mid, msec)
 	}
 	for _, p := range Providers() {
-		if !p.HasDefaultApp {
-			t.Fatalf("expected provider %s HasDefaultApp=true", p.ID)
+		wantDefault := p.ID == ProviderGoogle || p.ID == ProviderOneDrive
+		if p.HasDefaultApp != wantDefault {
+			t.Fatalf("expected provider %s HasDefaultApp=%v, got %v", p.ID, wantDefault, p.HasDefaultApp)
 		}
 	}
 

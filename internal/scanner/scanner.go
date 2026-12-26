@@ -177,6 +177,44 @@ func (s *Scanner) PreviewScan(ctx context.Context, r Request) (Preview, error) {
 	return Preview{Stats: m.Stats, FromID: p.FromID, UpperBoundMsgID: p.ToID, Sampled: sampled, Rule: p.Rule}, nil
 }
 
+// DetailScan 按冻结上界遍历全部窗口收集明细（#07），不做 10,000 条采样截断，也不写库。
+// visit 返回 false 时提前停止；ctx 取消时返回 ctx.Err()。
+func (s *Scanner) DetailScan(ctx context.Context, r Request, excluded map[int64]bool, visit func(poller.CollectItem) bool) (Preview, error) {
+	p, a, e := s.prepare(ctx, r)
+	if e != nil {
+		return Preview{}, e
+	}
+	m := poller.Merge{Rule: p.Rule, Source: a, GlobalRouting: s.GlobalRouting, AllowedRoots: s.AllowedRoots, JobID: -1, Excluded: excluded}
+	m.TemplateHits = func(raw ruleengine.RawMessage) int64 {
+		day := time.Unix(raw.Date, 0).UTC().Format("2006-01-02")
+		n, err := s.DB.AdTemplateHits7d(a.AccountID, a.ID, day, ruleengine.AdTemplateHash(raw.Caption))
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	stopped := false
+	m.Collect = func(item poller.CollectItem) {
+		if !stopped && !visit(item) {
+			stopped = true
+		}
+	}
+	for cursor := p.FromID - 1; cursor < p.ToID && !stopped; {
+		if e := ctx.Err(); e != nil {
+			return Preview{}, e
+		}
+		msgs, hi, e := s.window(ctx, a, p, cursor)
+		if e != nil {
+			return Preview{}, e
+		}
+		if e = m.Apply(nil, msgs, hi == p.ToID, 0); e != nil {
+			return Preview{}, e
+		}
+		cursor = hi
+	}
+	return Preview{Stats: m.Stats, FromID: p.FromID, UpperBoundMsgID: p.ToID, Rule: p.Rule}, nil
+}
+
 func (s *Scanner) change(ctx context.Context, id int64, to string) error {
 	return s.DB.Write(ctx, func(tx *store.Tx) error {
 		j, e := tx.ScanJob(id)

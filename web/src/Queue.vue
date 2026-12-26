@@ -3,14 +3,20 @@ import { ask } from './confirm'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
-  ArrowUpToLine, Cloud, CloudDownload, Copy, Film, FolderSync, HardDrive, MoreHorizontal,
-  Pause, Play, RefreshCw, RotateCcw, Search, Square, Trash2, X,
+  ArrowDown, ArrowUp, ArrowUpToLine, ChevronDown, ChevronRight, Cloud, CloudDownload, Copy, Download,
+  Film, FolderSync, GripVertical, HardDrive, Layers, MoreHorizontal, Pause, Play, RefreshCw, RotateCcw,
+  Search, ShieldCheck, Square, Timer, Trash2, Wand2, X,
 } from 'lucide-vue-next'
-import { api, bytes, bytesFixed, dashboard, duration, live, notify, onPush, percent, post, query, rate, refresh, repeat, run, usePage, when } from './api'
-import { reasons, statuses, type ReorgSummary, type Task } from './models'
+import { api, appUrl, bytes, bytesFixed, dashboard, duration, errorText, live, notify, onPush, percent, post, put, query, rate, refresh, repeat, RequestError, run, usePage, when } from './api'
+import type {
+  CompletionActionKind, CompletionActionRule, CompletionTrigger, QueueEstimate, QueueOrderConfig,
+  QueueOrderMode, ReorgSummary, RecoveryStateView, Task, TaskGroupSummary,
+} from './models'
+import { reasons, statuses } from './models'
 import TaskCover from './TaskCover.vue'
 import Pager from './Pager.vue'
 import ReorgDialog from './ReorgDialog.vue'
+import AssetDetailDrawer from './AssetDetailDrawer.vue'
 import { taskStorage, videoName } from './videoStorage'
 
 type Scope = 'active' | 'history'
@@ -64,6 +70,8 @@ const { rows, page, pages, total, load, loading } = usePage<Task>(() =>
   'tasks' + query({ scope: scope.value, status: filter.value, source_id: source.value, q: debouncedKeyword.value }),
 )
 const tasks = computed(() => rows.value.map(row => ({ ...row, ...live.value.get(row.id), storage: taskStorage(row) })))
+const groupTaskRows = ref<Record<string, Task[]>>({})
+const groupLoading = ref<Record<string, boolean>>({})
 const expandedTask = ref<number>()
 const selected = ref<number[]>([])
 const busy = ref(false)
@@ -230,10 +238,6 @@ watch(rows, list => { selected.value = selected.value.filter(id => list.some(row
 watch([scope, source, filter, debouncedKeyword], () => { selected.value = []; openMenuId.value = null; void load(1) })
 onMounted(() => { void load(); void loadDriveAccounts() })
 onPush(({ type }) => { if (type === 'task_status' && !loading.value) void load() })
-repeat(() => {
-  nowSec.value = Date.now() / 1000
-  if (!loading.value && !busy.value && !document.hidden) void load()
-}, 4500)
 
 const isGracefulPausing = (t: Task) => t.status === 'downloading' && t.pause_reason === 'user'
 
@@ -593,7 +597,7 @@ function closeModalOnBackdrop(e: MouseEvent, dlg?: HTMLDialogElement) {
   }
 }
 
-function taskProgressText(t: (typeof tasks.value)[number]) {
+function taskProgressText(t: Task & { storage?: ReturnType<typeof taskStorage> }) {
   const base = t.status === 'completed'
     ? bytes(t.file_size)
     : `${bytesFixed(t.downloaded_bytes)} / ${bytes(t.file_size)} · ${percent(t.downloaded_bytes, t.file_size)}%`
@@ -602,7 +606,7 @@ function taskProgressText(t: (typeof tasks.value)[number]) {
     return `${base} · ${rate(t.speed_bps)} · ${eta}`
   }
   if (t.status === 'moving') return `${base} · 校验归档中…`
-  if (t.status === 'completed' && !t.storage.direct) {
+  if (t.status === 'completed' && !(t.storage?.direct)) {
     return `${base} · ${t.nfo_generated ? '已生成 NFO' : '无 NFO'} · ${t.poster_generated ? '已生成封面' : '无封面'}`
   }
   return base
@@ -617,6 +621,420 @@ defineExpose({
   clearAllCompletedRecords,
   reload: () => load(),
 })
+
+// =========================================================================
+// #03 / #04 智能排序与手动拖拽排序
+// =========================================================================
+const orderModes: { value: QueueOrderMode; label: string; hint: string }[] = [
+  { value: 'fifo', label: '先入先出', hint: '按任务加入时间先后依次下载' },
+  { value: 'small_first', label: '小文件优先', hint: '小体积文件优先完成，快速清空队列' },
+  { value: 'large_first', label: '大文件优先', hint: '优先安排大体积影片下载' },
+  { value: 'msg_newest', label: '消息最新', hint: '优先下载 Telegram 最新消息' },
+  { value: 'msg_oldest', label: '消息最旧', hint: '优先补齐历史较早的消息' },
+  { value: 'manual', label: '手动排序', hint: '拖动待下载任务或使用上移/下移按钮调整顺序' },
+]
+const orderConfig = ref<QueueOrderConfig>({ mode: 'fifo', revision: 0, starvation_guard: true })
+const manualList = ref<Task[]>([])
+const draggingId = ref<number>()
+const manualLoading = ref(false)
+const canManualReorder = computed(() => scope.value === 'active' && orderConfig.value.mode === 'manual' && !keyword.value && !filter.value && !source.value)
+
+async function loadOrder() {
+  try {
+    orderConfig.value = await api<QueueOrderConfig>('queue/order')
+  } catch { /* 接口未就绪时保留默认 */ }
+}
+
+async function changeOrderMode(ev: Event) {
+  const mode = (ev.target as HTMLSelectElement).value as QueueOrderMode
+  try {
+    orderConfig.value = await put<QueueOrderConfig>('queue/order', { mode, starvation_guard: orderConfig.value.starvation_guard })
+    if (mode === 'manual') void loadManualList()
+    await load()
+    notify('队列排序已切换为「' + (orderModes.find(m => m.value === mode)?.label || mode) + '」')
+  } catch (e) {
+    notify(errorText(e), true)
+    await loadOrder()
+  }
+}
+
+async function loadManualList() {
+  manualLoading.value = true
+  try {
+    const res = await api<{ items?: Task[] }>('tasks' + query({ scope: 'active', status: 'pending', page: 1, page_size: 300 }))
+    manualList.value = (res.items || []).filter(t => t.status === 'pending')
+  } catch (e) {
+    notify(errorText(e), true)
+  } finally {
+    manualLoading.value = false
+  }
+}
+
+// 根据可视邻居计算 before_id / after_id；priority 不同时不可跨层移动
+async function reorderTask(taskId: number, targetNeighborId: number, position: 'before' | 'after') {
+  if (busy.value) return
+  busy.value = true
+  await run(async () => {
+    const body: { task_id: number; before_id?: number; after_id?: number; revision: number } = {
+      task_id: taskId,
+      revision: orderConfig.value.revision,
+    }
+    if (position === 'before') body.before_id = targetNeighborId
+    else body.after_id = targetNeighborId
+    try {
+      const res = await post<{ manual_rank: number; revision: number }>('queue/reorder', body)
+      orderConfig.value.revision = res.revision
+    } catch (err) {
+      if (err instanceof RequestError && err.status === 409) {
+        notify('队列顺序已被其他客户端修改，正在重新加载最新顺序', true)
+        await loadOrder()
+        await loadManualList()
+        await load()
+        return
+      }
+      throw err
+    }
+    await Promise.all([loadOrder(), loadManualList(), load()])
+  })
+  busy.value = false
+}
+
+async function movePending(id: number, dir: -1 | 1) {
+  if (busy.value) return
+  if (canManualReorder.value && groupBy.value === 'none') {
+    // 手动模式且同优先级相邻任务可换
+    const localIdx = manualList.value.findIndex(t => t.id === id)
+    const neighborIdx = localIdx + dir
+    if (localIdx >= 0 && neighborIdx >= 0 && neighborIdx < manualList.value.length) {
+      const target = manualList.value[neighborIdx]
+      await reorderTask(id, target.id, dir === -1 ? 'before' : 'after')
+      return
+    }
+  }
+  // 普通模式或组内使用置顶优先接口作为上移语义
+  if (dir === -1) await boostPriority(id)
+}
+
+async function onDropPending(ev: DragEvent, target: Task) {
+  ev.preventDefault()
+  const draggedId = draggingId.value
+  draggingId.value = undefined
+  if (!draggedId || draggedId === target.id || busy.value) return
+  const list = groupBy.value !== 'none' && openGroups.value.size ? pendingReorderPool.value : manualList.value
+  const t = list.find(x => x.id === draggedId) || tasks.value.find(x => x.id === draggedId)
+  if (t && (t.priority || 0) !== (target.priority || 0)) {
+    notify('仅允许在同一置顶层内调整手动排序', true)
+    return
+  }
+  const fromIdx = list.findIndex(x => x.id === draggedId)
+  const toIdx = list.findIndex(x => x.id === target.id)
+  // 若拖拽项原本在目标后面，移到目标前面；否则移到目标后面
+  const position = fromIdx > toIdx ? 'before' : 'after'
+  await reorderTask(draggedId, target.id, position)
+}
+
+const pendingReorderPool = computed(() => tasks.value.filter(t => t.status === 'pending'))
+const manualListWithStorage = computed(() =>
+  manualList.value.map(row => ({ ...row, ...live.value.get(row.id), storage: taskStorage(row) })),
+)
+repeat(() => {
+  nowSec.value = Date.now() / 1000
+  if (!loading.value && !busy.value && !document.hidden) {
+    void load()
+    if (canManualReorder.value && !draggingId.value) void loadManualList()
+    if (groupBy.value !== 'none') {
+      for (const key of openGroups.value) void loadGroupTasks(key)
+    }
+  }
+}, 4500)
+function onDragStart(ev: DragEvent, id: number) {
+  draggingId.value = id
+  ev.dataTransfer?.setData('text/plain', String(id))
+  if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move'
+}
+
+// =========================================================================
+// #05 剩余时间预估
+// =========================================================================
+const queueEstimate = ref<QueueEstimate>()
+async function loadEstimate() {
+  try {
+    queueEstimate.value = await api<QueueEstimate>('queue/estimate')
+  } catch {
+    queueEstimate.value = dashboard.value?.queue_estimate
+  }
+}
+const effectiveEstimate = computed(() => queueEstimate.value || dashboard.value?.queue_estimate)
+const etaText = computed(() => {
+  const est = effectiveEstimate.value
+  if (!est) return '正在估算剩余时间…'
+  if (est.status_reason) {
+    const reasonMap: Record<string, string> = {
+      paused: '队列已暂停，恢复后重新估算',
+      warming_up: '正在采集速率样本，稍后给出预估',
+      sample_warmup: '正在采集速率样本，稍后给出预估',
+      network_error: '网络异常，等待自动恢复',
+      manual_paused: '手动暂停中',
+    }
+    if (reasonMap[est.status_reason]) return reasonMap[est.status_reason]
+    if (est.eta_sec != null && est.eta_sec >= 0) return `预计还需约 ${duration(est.eta_sec)}`
+    return '正在整理队列与速率样本…'
+  }
+  if (est.eta_sec != null && est.eta_sec > 0) return `预计剩余 ${duration(est.eta_sec)}`
+  if ((est.remaining_bytes || 0) === 0 && (est.pending_count || 0) === 0) return '当前队列已全部完成'
+  return '速率样本不足，估算中…'
+})
+const finishClock = computed(() => {
+  const f = effectiveEstimate.value?.finish_at
+  if (!f) return ''
+  return new Date(f * 1000).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+})
+
+// =========================================================================
+// #06 任务分组
+// =========================================================================
+type GroupBy = 'none' | 'source' | 'intake' | 'date' | 'category'
+const groupBy = ref<GroupBy>('none')
+const groups = ref<TaskGroupSummary[]>([])
+const groupsLoading = ref(false)
+const openGroups = ref<Set<string>>(new Set())
+
+async function loadGroups() {
+  if (groupBy.value === 'none') { groups.value = []; return }
+  groupsLoading.value = true
+  try {
+    const res = await api<{ by: string; items?: TaskGroupSummary[] }>('queue/groups' + query({ by: groupBy.value, scope: scope.value }))
+    groups.value = res.items || []
+  } catch (e) {
+    groups.value = []
+    notify(errorText(e), true)
+  } finally {
+    groupsLoading.value = false
+  }
+}
+
+async function onGroupByChange(ev: Event) {
+  groupBy.value = (ev.target as HTMLSelectElement).value as GroupBy
+  openGroups.value = new Set()
+  groupTaskRows.value = {}
+  await loadGroups()
+}
+
+async function toggleGroup(key: string) {
+  const next = new Set(openGroups.value)
+  if (next.has(key)) next.delete(key)
+  else {
+    next.add(key)
+    await loadGroupTasks(key)
+  }
+  openGroups.value = next
+}
+
+async function loadGroupTasks(key: string) {
+  if (groupBy.value === 'none') return
+  groupLoading.value = { ...groupLoading.value, [key]: true }
+  try {
+    const res = await api<{ items?: Task[] }>('tasks' + query({
+      group_by: groupBy.value,
+      group_key: key,
+      scope: scope.value,
+      page: 1,
+      page_size: 200,
+    }))
+    groupTaskRows.value = { ...groupTaskRows.value, [key]: (res.items || []).map(row => ({ ...row, ...live.value.get(row.id), storage: taskStorage(row) })) }
+  } catch (e) {
+    notify(errorText(e), true)
+  } finally {
+    groupLoading.value = { ...groupLoading.value, [key]: false }
+  }
+}
+
+async function groupAction(g: TaskGroupSummary, action: 'pause' | 'resume' | 'retry' | 'cancel') {
+  if (busy.value || groupBy.value === 'none') return
+  busy.value = true
+  try {
+    const res = await post<{ affected: number; skipped: number }>('queue/groups/action', {
+      group_by: groupBy.value,
+      group_key: g.group_key,
+      action,
+      scope: scope.value,
+    })
+    notify(`分组操作完成：影响 ${res.affected} 个任务${res.skipped ? `，跳过 ${res.skipped} 个` : ''}`)
+    await Promise.all([loadGroups(), loadGroupTasks(g.group_key), load(), refresh()])
+  } catch (e) {
+    notify(errorText(e), true)
+  } finally {
+    busy.value = false
+  }
+}
+
+function groupProgress(g: TaskGroupSummary) {
+  return g.total_bytes > 0 ? Math.min(100, Math.round((g.downloaded_bytes || 0) * 100 / g.total_bytes)) : 0
+}
+
+// =========================================================================
+// #09 导出任务列表
+// =========================================================================
+const exportOpen = ref(false)
+function exportUrl(format: 'csv' | 'json' | 'txt') {
+  return appUrl('api/task-exports' + query({ format, scope: scope.value, source_id: source.value || 0, q: debouncedKeyword.value }))
+}
+
+// =========================================================================
+// #10 下载完成后动作
+// =========================================================================
+const actionOpen = ref(false)
+const rules = ref<CompletionActionRule[]>([])
+const selectedActions = ref<CompletionActionKind[]>(['notify_summary'])
+const actionTrigger = ref<CompletionTrigger>('all_terminal')
+const actionBusy = ref(false)
+const actionOptions: { value: CompletionActionKind; label: string }[] = [
+  { value: 'notify_summary', label: '发送完成汇总' },
+  { value: 'pause_claiming', label: '停止继续领取' },
+  { value: 'reorg_preview', label: '生成整理预览' },
+  { value: 'refresh_media', label: '刷新媒体库' },
+]
+
+async function loadCompletionActions() {
+  try {
+    const res = await api<{ items?: CompletionActionRule[] }>('completion-actions')
+    rules.value = res.items || []
+  } catch { rules.value = [] }
+}
+async function toggleActionOpen() {
+  actionOpen.value = !actionOpen.value
+  exportOpen.value = false
+  if (actionOpen.value) await loadCompletionActions()
+}
+async function saveCompletionRule() {
+  if (actionBusy.value || !selectedActions.value.length) return
+  actionBusy.value = true
+  try {
+    await post('completion-actions', {
+      scope: 'current_active',
+      trigger: actionTrigger.value,
+      actions: selectedActions.value,
+    })
+    notify('本批完成后动作已设置')
+    await loadCompletionActions()
+  } catch (e) {
+    notify(errorText(e), true)
+  } finally {
+    actionBusy.value = false
+  }
+}
+async function deleteCompletionRule(id: string) {
+  actionBusy.value = true
+  try {
+    await api('completion-actions/' + encodeURIComponent(id), 'DELETE')
+    rules.value = rules.value.filter(r => r.id !== id)
+    notify('已移除完成后动作规则')
+  } catch (e) {
+    notify(errorText(e), true)
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+// =========================================================================
+// #25 编码复核决策
+// =========================================================================
+const codecBusy = ref<number>()
+async function codecDecision(t: Task, action: 'publish' | 'discard') {
+  if (codecBusy.value || busy.value) return
+  if (action === 'discard' && !await ask('确定丢弃该任务的暂存文件？文件将被删除且不会入库。')) return
+  codecBusy.value = t.id
+  await run(async () => {
+    await post(`tasks/${t.id}/codec-decision`, { action })
+    await Promise.all([load(), refresh()])
+  }, action === 'publish' ? '已允许发布入库，任务继续归档流程' : '已丢弃暂存文件')
+  codecBusy.value = undefined
+}
+
+// 打开已完成任务的资产详情
+const detailAssetId = ref<number>()
+const detailInitial = ref<{ file_name: string; source_id: number; file_size: number; duration_sec?: number; width?: number; height?: number; final_path?: string; caption?: string; source_title?: string; completed_at?: number; msg_id?: number; peer_key?: string }>()
+async function openTaskAsset(t: Task) {
+  try {
+    const res = await api<{ items?: { id: number; task_id?: number; file_name: string }[] }>(
+      'assets' + query({ q: t.file_name || '', page: 1, page_size: 30 }),
+    )
+    const hit = (res.items || []).find(a => a.task_id === t.id || a.file_name === t.file_name) || (res.items || [])[0]
+    if (hit) {
+      detailAssetId.value = hit.id
+      detailInitial.value = { ...t, completed_at: t.completed_at ?? undefined }
+      return
+    }
+  } catch { /* 继续提示 */ }
+  notify('未找到该任务对应的媒体库资产索引，可直接在「媒体库」标签中浏览', true)
+}
+
+// =========================================================================
+// #50 异常自愈状态条
+// =========================================================================
+const recovery = ref<{ states: RecoveryStateView[]; blocked_tasks: number; manual_paused: boolean; next_check_at: number | null }>()
+const recoveryChecking = ref(false)
+const recoveryScopeLabels: Record<string, string> = {
+  network: '网络连接',
+  storage: '存储挂载',
+  proxy: '代理通道',
+  cooldown: '冷却退避',
+  telegram: 'Telegram 会话',
+}
+function recoveryLabel(r: RecoveryStateView) {
+  const scopeName = recoveryScopeLabels[r.scope] || r.scope
+  return `${scopeName}恢复中` + (r.attempt > 1 ? `（第 ${r.attempt} 次尝试）` : '')
+}
+function nextRecoveryCountdown() {
+  const n = recovery.value?.next_check_at
+  if (!n) return ''
+  const sec = Math.max(0, Math.round(n - nowSec.value))
+  return sec > 0 ? duration(sec) : '即将'
+}
+async function loadRecovery() {
+  try {
+    recovery.value = await api<typeof recovery.value>('recovery/status')
+  } catch { /* 后端未开启或尚未返回 */ }
+}
+async function triggerRecoveryCheck() {
+  if (recoveryChecking.value) return
+  recoveryChecking.value = true
+  try {
+    const res = await post<{ states: RecoveryStateView[]; resumed_tasks: number; message: string }>('recovery/check')
+    recovery.value = { ...(recovery.value || { states: [], blocked_tasks: 0, manual_paused: false, next_check_at: null }), states: res.states || [] }
+    notify(res.message || (res.resumed_tasks ? `已恢复 ${res.resumed_tasks} 个受阻任务` : '已执行恢复检查'))
+    await Promise.all([load(), loadRecovery(), refresh()])
+  } catch (e) {
+    notify(errorText(e), true)
+  } finally {
+    recoveryChecking.value = false
+  }
+}
+
+watch([scope, filter, source], () => {
+  if (groupBy.value !== 'none') void loadGroups()
+  if (canManualReorder.value) void loadManualList()
+})
+watch(() => orderConfig.value.mode, m => { if (m === 'manual' && canManualReorder.value) void loadManualList() })
+
+onMounted(() => {
+  void loadOrder()
+  void loadEstimate()
+  void loadCompletionActions()
+  void loadRecovery()
+})
+onPush(({ type }) => {
+  if (type === 'task_status') {
+    void loadEstimate()
+    if (groupBy.value !== 'none') void loadGroups()
+  }
+})
+repeat(() => {
+  if (document.hidden) return
+  void loadEstimate()
+  void loadRecovery()
+  if (groupBy.value !== 'none') void loadGroups()
+}, 6000)
 </script>
 <template>
   <div class="stack" :class="{ 'page-view': !embedded }" @click="openMenuId = null">
@@ -657,7 +1075,41 @@ defineExpose({
       <button class="primary" :disabled="busy" @click="clickGlobalPause"><Play />立即继续</button>
     </div>
 
-    <section class="panel queue-panel">
+    <!-- #50 异常自愈状态条 -->
+    <div v-if="recovery && (recovery.states?.length || recovery.blocked_tasks > 0)" class="notice recovery-bar">
+      <ShieldCheck />
+      <div class="grow">
+        <strong>异常自愈保护中</strong>
+        <span class="recovery-detail">
+          <template v-if="recovery.states?.length">{{ recovery.states.map(recoveryLabel).join(' · ') }}</template>
+          <template v-if="recovery.blocked_tasks"> · 受阻任务 {{ recovery.blocked_tasks }} 个</template>
+          <template v-if="nextRecoveryCountdown()"> · 下次检查倒计时：{{ nextRecoveryCountdown() }}</template>
+        </span>
+      </div>
+      <button type="button" class="small-btn" :disabled="recoveryChecking" @click="triggerRecoveryCheck">
+        <RefreshCw />{{ recoveryChecking ? '检查中…' : '立即检查' }}
+      </button>
+    </div>
+
+    <!-- #05 剩余时间预估 -->
+    <div v-if="scope === 'active'" class="eta-bar" :class="{ paused: dashboard?.download_paused }">
+      <Timer class="eta-icon" />
+      <strong class="eta-title">{{ etaText }}</strong>
+      <template v-if="effectiveEstimate">
+        <span v-if="finishClock && effectiveEstimate.eta_sec" class="muted">预计完成 {{ finishClock }}</span>
+        <span class="eta-sep">·</span>
+        <span>剩余体积 <b>{{ bytes(effectiveEstimate.remaining_bytes) }}</b></span>
+        <span class="eta-sep">·</span>
+        <span>有效速率 <b>{{ rate(effectiveEstimate.smooth_bps) }}</b></span>
+        <template v-if="effectiveEstimate.unknown_size_count">
+          <span class="eta-sep">·</span>
+          <span class="pill warn">未知大小 {{ effectiveEstimate.unknown_size_count }}</span>
+        </template>
+        <span v-if="effectiveEstimate.moving_count" class="pill active">归档移动中 {{ effectiveEstimate.moving_count }}</span>
+      </template>
+    </div>
+
+    <section class="panel queue-panel" @click="exportOpen = false">
       <!-- 搜索与来源筛选（嵌入模式直接与状态胶囊同层，减少重复切换条） -->
       <div v-if="!embedded" class="filter-bar queue-filter-bar">
         <nav class="tabs" aria-label="队列主视图">
@@ -681,6 +1133,74 @@ defineExpose({
             <option v-for="s in dashboard?.sources" :key="s.id" :value="s.id">{{ s.title }}</option>
           </select>
         </div>
+      </div>
+
+      <!-- #03 #04 #06 #09 #10 排序、分组、完成后动作与导出工具栏 -->
+      <div class="queue-tools row flex-wrap gap-8">
+        <label class="tool-select" title="队列下载顺序">
+          <span class="tool-label">排序</span>
+          <select :value="orderConfig.mode" aria-label="任务排序方式" @change="changeOrderMode">
+            <option v-for="m in orderModes" :key="m.value" :value="m.value">{{ m.label }}</option>
+          </select>
+        </label>
+        <label class="tool-select">
+          <Layers class="tool-icon" />
+          <select :value="groupBy" aria-label="任务分组方式" @change="onGroupByChange">
+            <option value="none">不分组</option>
+            <option value="source">按订阅源</option>
+            <option value="intake">按入队批次</option>
+            <option value="date">按日期</option>
+            <option value="category">按分类</option>
+          </select>
+        </label>
+        <small v-if="orderConfig.starvation_guard && orderConfig.mode !== 'fifo' && orderConfig.mode !== 'manual'" class="muted guard-hint" title="防饥饿保护已开启">
+          含防饥饿轮换
+        </small>
+
+        <div v-if="scope === 'active'" class="dropdown">
+          <button type="button" :class="{ primary: rules.length > 0 }" @click.stop="toggleActionOpen">
+            <Wand2 />本批完成后动作<span v-if="rules.length" class="rule-count">({{ rules.length }})</span>
+          </button>
+          <div v-if="actionOpen" class="popup completion-popover stack tight" @click.stop>
+            <strong>本批完成后动作</strong>
+            <small class="muted">针对当前活跃队列中的任务批次：</small>
+            <label v-for="opt in actionOptions" :key="opt.value" class="check">
+              <input v-model="selectedActions" type="checkbox" :value="opt.value">
+              {{ opt.label }}
+            </label>
+            <label class="trigger-label">触发条件
+              <select v-model="actionTrigger">
+                <option value="all_succeeded">全部成功时</option>
+                <option value="all_terminal">全部结束时（含失败/取消）</option>
+              </select>
+            </label>
+            <button type="button" class="primary" :disabled="actionBusy || !selectedActions.length" @click="saveCompletionRule">保存本批动作</button>
+            <div v-if="rules.length" class="rule-history stack tight">
+              <small class="muted">已创建规则</small>
+              <div v-for="r in rules" :key="r.id" class="row split rule-item">
+                <small>{{ (r.actions || []).map(a => actionOptions.find(o => o.value === a)?.label || a).join('、') }}（{{ r.trigger === 'all_succeeded' ? '全成功' : '全结束' }}）</small>
+                <button type="button" class="plain link danger" :disabled="actionBusy" @click="deleteCompletionRule(r.id)">删除</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="dropdown push export-wrap">
+          <button type="button" @click.stop="exportOpen = !exportOpen; actionOpen = false">
+            <Download />导出列表<ChevronDown />
+          </button>
+          <div v-if="exportOpen" class="popup export-menu stack tight" @click.stop>
+            <small class="muted">导出当前范围（{{ scope === 'history' ? '历史记录' : '活跃队列' }}<template v-if="source"> · 指定来源</template><template v-if="debouncedKeyword"> · 含关键词过滤</template>）</small>
+            <a :href="exportUrl('csv')" download="tasks.csv" class="button" @click="exportOpen = false">导出 CSV 表格</a>
+            <a :href="exportUrl('json')" download="tasks.json" class="button" @click="exportOpen = false">导出 JSON 数据</a>
+            <a :href="exportUrl('txt')" download="tasks.txt" class="button" @click="exportOpen = false">导出 TXT 链接</a>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="orderConfig.mode === 'manual' && scope === 'active'" class="manual-banner row split flex-wrap gap-8">
+        <small>手动排序已开启：可拖动任务左侧手柄，或点击任务上的 <ArrowUp class="mini-icon" /><ArrowDown class="mini-icon" /> 调整同优先级的待下载任务顺序。</small>
+        <button v-if="!canManualReorder" type="button" class="plain link" @click="loadManualList">加载全部待下载列表（当前有筛选）</button>
       </div>
 
       <!-- 状态筛选与检索工具栏 -->
@@ -753,8 +1273,82 @@ defineExpose({
         <small v-if="batchFeedback.failed.length > 6">…其余 {{ batchFeedback.failed.length - 6 }} 项请逐条检查</small>
       </div>
 
+      <!-- #06 分组折叠视图 -->
+      <div v-if="groupBy !== 'none'" class="group-list stack tight">
+        <div v-if="groupsLoading && !groups.length" class="empty small-empty"><span>正在加载分组…</span></div>
+        <section v-for="g in groups" :key="g.group_key" class="group-card">
+          <div class="group-head">
+            <button type="button" class="group-toggle" :aria-expanded="openGroups.has(g.group_key)" @click="toggleGroup(g.group_key)">
+              <ChevronDown v-if="openGroups.has(g.group_key)" /><ChevronRight v-else />
+              <strong class="group-title">{{ g.label || g.group_key }}</strong>
+            </button>
+            <div class="group-stats row gap-8 flex-wrap">
+              <span class="muted">{{ g.total_count }} 项</span>
+              <span v-if="g.failed_count" class="pill failed">失败 {{ g.failed_count }}</span>
+              <span v-if="g.downloading_count" class="pill downloading">{{ g.downloading_count }} 下载中</span>
+              <span class="muted">{{ bytes(g.total_bytes) }} · {{ groupProgress(g) }}%</span>
+              <progress :value="groupProgress(g)" max="100" class="group-progress" />
+            </div>
+            <div class="row gap-4 group-actions" @click.stop>
+              <button type="button" class="group-act" title="整组暂停" :disabled="busy" @click="groupAction(g, 'pause')"><Pause /></button>
+              <button type="button" class="group-act" title="整组恢复" :disabled="busy" @click="groupAction(g, 'resume')"><Play /></button>
+              <button type="button" class="group-act" title="整组重试失败" :disabled="busy" @click="groupAction(g, 'retry')"><RotateCcw /></button>
+              <button type="button" class="group-act danger" title="整组取消" :disabled="busy" @click="groupAction(g, 'cancel')"><X /></button>
+            </div>
+          </div>
+          <div v-if="openGroups.has(g.group_key)" class="group-body">
+            <div v-if="groupLoading[g.group_key]" class="small-empty muted">正在加载组内任务…</div>
+            <template v-else>
+              <article v-for="gt in groupTaskRows[g.group_key] || []" :key="gt.id" class="task group-task">
+                <input v-model="selected" type="checkbox" :aria-label="'选择任务 ' + gt.id" :value="gt.id">
+                <TaskCover v-if="showCovers" :task-id="gt.id" :status="gt.status" :final-path="gt.final_path" :is-direct="taskStorage(gt).direct" :duration-sec="gt.duration_sec" :title="videoName(gt)" />
+                <div class="grow task-body">
+                  <div class="row split task-heading">
+                    <div class="row grow gap-6">
+                      <strong>{{ gt.file_name || videoName(gt) }}</strong>
+                      <span class="pill" :class="gt.status">{{ statuses[gt.status] || gt.status }}</span>
+                    </div>
+                  </div>
+                  <small class="task-meta">#{{ gt.id }} · {{ sourceTitle(gt) }} · 消息 #{{ gt.msg_id }} · {{ taskProgressText(gt) }}</small>
+                  <div class="row gap-6 flex-wrap task-ctrl-inline">
+                    <button v-if="gt.status === 'paused' && gt.pause_reason === 'codec_review'" type="button" class="small-btn primary" :disabled="codecBusy === gt.id" @click="codecDecision(gt, 'publish')">允许发布入库</button>
+                    <button v-if="gt.status === 'paused' && gt.pause_reason === 'codec_review'" type="button" class="small-btn btn-danger" :disabled="codecBusy === gt.id" @click="codecDecision(gt, 'discard')">丢弃暂存</button>
+                    <button v-if="gt.status === 'pending'" type="button" class="small-btn" :disabled="busy" @click="pauseSingle(gt, true)"><Pause />暂停</button>
+                    <button v-if="gt.status === 'paused'" type="button" class="small-btn" :disabled="busy" @click="resumeSingle(gt)"><Play />继续</button>
+                    <button v-if="gt.status === 'failed'" type="button" class="small-btn" :disabled="busy" @click="smartRetry(gt)"><RotateCcw />重试</button>
+                    <button v-if="gt.status === 'completed'" type="button" class="small-btn" @click="openTaskAsset(gt)"><Film />预览详情</button>
+                    <button v-if="['pending', 'paused', 'failed'].includes(gt.status)" type="button" class="small-btn" :disabled="busy" @click="cancelTasks([gt])"><X />取消</button>
+                  </div>
+                </div>
+              </article>
+              <div v-if="!(groupTaskRows[g.group_key] || []).length" class="small-empty muted">该分组下暂无任务</div>
+            </template>
+          </div>
+        </section>
+        <div v-if="!groups.length && !groupsLoading" class="empty"><Layers /><span>当前筛选下暂无可分组的任务</span></div>
+      </div>
+
+      <!-- 手动排序模式下的专用待下载平铺列表（自动载入前 300 个待下载任务） -->
+      <div v-if="groupBy === 'none' && canManualReorder" class="manual-list-info row split">
+        <small class="muted">已显示 {{ manualListWithStorage.length }} 个待下载任务（手动拖拽仅作用于同置顶层）</small>
+        <button type="button" class="plain link" :disabled="manualLoading" @click="loadManualList"><RefreshCw />刷新手动列表</button>
+      </div>
+
       <!-- 任务卡片列表 -->
-      <article v-for="t in tasks" :key="t.id" class="task">
+      <article
+        v-for="t in (groupBy === 'none' ? (canManualReorder ? manualListWithStorage : tasks) : [])"
+        :key="t.id"
+        class="task"
+        :class="{ 'manual-mode': orderConfig.mode === 'manual' && t.status === 'pending', 'is-dragging': draggingId === t.id }"
+        :draggable="orderConfig.mode === 'manual' && t.status === 'pending' && scope === 'active'"
+        @dragstart="onDragStart($event, t.id)"
+        @dragend="draggingId = undefined"
+        @dragover.prevent
+        @drop="onDropPending($event, t)"
+      >
+        <div v-if="orderConfig.mode === 'manual' && t.status === 'pending' && scope === 'active'" class="drag-handle" title="拖动调整顺序" aria-label="拖动排序手柄">
+          <GripVertical />
+        </div>
         <input v-model="selected" type="checkbox" :aria-label="'选择任务 ' + t.id" :value="t.id">
         <TaskCover v-if="showCovers" :task-id="t.id" :status="t.status" :final-path="t.final_path" :is-direct="taskStorage(t).direct" :duration-sec="t.duration_sec" :title="videoName(t)" />
         <div class="grow task-body">
@@ -790,8 +1384,16 @@ defineExpose({
 
             <!-- 一态一主按钮 + ⋯ 更多菜单 -->
             <div class="row task-controls" @click.stop>
+              <template v-if="orderConfig.mode === 'manual' && t.status === 'pending' && scope === 'active'">
+                <button type="button" class="icon" title="上移一位" aria-label="上移任务" :disabled="busy" @click="movePending(t.id, -1)"><ArrowUp /></button>
+                <button type="button" class="icon" title="下移一位" aria-label="下移任务" :disabled="busy" @click="movePending(t.id, 1)"><ArrowDown /></button>
+              </template>
+              <template v-if="t.status === 'paused' && t.pause_reason === 'codec_review'">
+                <button type="button" class="primary" :disabled="codecBusy === t.id || busy" @click="codecDecision(t, 'publish')">允许发布入库</button>
+                <button type="button" class="btn-danger" :disabled="codecBusy === t.id || busy" @click="codecDecision(t, 'discard')">丢弃暂存</button>
+              </template>
               <!-- 主按钮 -->
-              <button v-if="t.status === 'pending'" type="button" :disabled="busy" @click="boostPriority(t.id)">
+              <button v-else-if="t.status === 'pending'" type="button" :disabled="busy" @click="boostPriority(t.id)">
                 <ArrowUpToLine />优先下载
               </button>
               <button v-else-if="t.status === 'downloading' && !isGracefulPausing(t)" type="button" :disabled="busy" @click="pauseSingle(t, false)">
@@ -800,7 +1402,7 @@ defineExpose({
               <button v-else-if="isGracefulPausing(t)" type="button" class="primary" :disabled="busy" @click="resumeSingle(t)">
                 <Play />撤销暂停
               </button>
-              <button v-else-if="t.status === 'paused'" type="button" class="primary" :disabled="busy" @click="resumeSingle(t)">
+              <button v-else-if="t.status === 'paused' && t.pause_reason !== 'codec_review'" type="button" class="primary" :disabled="busy" @click="resumeSingle(t)">
                 <Play />{{ t.pause_reason === 'disk_low' || t.pause_reason === 'storage_unavailable' ? '检测并继续' : '继续' }}
               </button>
               <button v-else-if="t.status === 'failed'" type="button" class="primary" :disabled="busy" @click="smartRetry(t)">
@@ -853,6 +1455,7 @@ defineExpose({
                     <button type="button" class="danger" @click="openDeleteDialog([t])"><Trash2 />删除记录</button>
                   </template>
                   <template v-else-if="t.status === 'completed'">
+                    <button type="button" @click="openTaskAsset(t)"><Film />在线预览与详情</button>
                     <button type="button" @click="openRedownloadDialog([t])"><RotateCcw />重新下载…</button>
                     <button type="button" @click="regenerateMedia(t.id)"><Film />重生成封面与 NFO</button>
                     <button type="button" @click="refreshMediaLibrary(t.id)"><RefreshCw />重发媒体库刷新</button>
@@ -958,13 +1561,20 @@ defineExpose({
         </div>
       </article>
 
-      <div v-if="!tasks.length" class="empty">
+      <div v-if="groupBy === 'none' && !(canManualReorder ? manualList.length : tasks.length)" class="empty">
         <CloudDownload />
-        <span>{{ loading ? '正在读取队列…' : (scope === 'active' ? '当前没有正在运行或等待的任务' : '暂无已完成或已取消的历史记录') }}</span>
+        <span>{{ loading || manualLoading ? '正在读取队列…' : (scope === 'active' ? '当前没有正在运行或等待的任务' : '暂无已完成或已取消的历史记录') }}</span>
         <RouterLink v-if="scope === 'active'" class="button primary" to="/sources/scans">扫描历史消息</RouterLink>
       </div>
-      <Pager :page :pages :total @change="load" />
+      <Pager v-if="groupBy === 'none' && !canManualReorder" :page :pages :total @change="load" />
     </section>
+
+    <AssetDetailDrawer
+      v-if="detailAssetId"
+      :asset-id="detailAssetId"
+      :initial="detailInitial"
+      @close="detailAssetId = undefined"
+    />
 
     <!-- 模态框 1：人性化全局暂停选项 -->
     <dialog ref="pauseModal" class="two-factor" aria-label="暂停下载队列" @cancel.prevent="pauseModal?.close()" @click="closeModalOnBackdrop($event, pauseModal)">
@@ -1102,4 +1712,55 @@ defineExpose({
   padding: 4px 10px;
   font-size: 12.5px;
 }
+.eta-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  background: var(--pale); border: 0.5px solid color-mix(in srgb, var(--solid) 22%, transparent);
+  border-radius: var(--radius-md); padding: 8px 13px; font-size: 12.5px; color: var(--fg-2);
+}
+.eta-bar.paused { background: var(--cream); border-color: color-mix(in srgb, var(--amber) 25%, transparent) }
+.eta-icon { width: 16px; height: 16px; color: var(--blue); flex: none }
+.eta-title { color: var(--fg); font-weight: 600 }
+.eta-sep { color: var(--edge-strong) }
+.recovery-bar { justify-content: flex-start; flex-wrap: wrap }
+.recovery-bar > svg { width: 20px; height: 20px; flex: none }
+.recovery-detail { margin-left: 8px; font-size: 12.5px; font-weight: 400 }
+.small-btn { min-height: 28px; padding: 3px 10px; font-size: 12px }
+.queue-tools { padding: 6px 0 10px; border-bottom: 0.5px solid var(--edge); margin-bottom: 6px }
+.tool-select {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px;
+}
+.tool-select select { min-height: 30px; padding: 4px 8px; font-size: 12.5px; width: auto; min-width: 0 }
+.tool-label { color: var(--muted) }
+.tool-icon { width: 14px; height: 14px; color: var(--muted) }
+.guard-hint { font-size: 11.5px }
+.rule-count { font-size: 11px; opacity: 0.85 }
+.completion-popover { min-width: 260px; padding: 12px 14px; z-index: 40; right: auto; left: 0 }
+.trigger-label { display: flex; flex-direction: column; gap: 4px; font-size: 12px }
+.rule-history { border-top: 0.5px solid var(--edge); padding-top: 8px }
+.rule-item { gap: 8px; font-size: 11.5px }
+.export-wrap { position: relative }
+.export-menu { min-width: 210px; padding: 10px; z-index: 40 }
+.export-menu .button { justify-content: flex-start; text-decoration: none; width: 100% }
+.manual-banner { font-size: 12px; color: var(--muted); padding: 4px 2px }
+.mini-icon { width: 12px; height: 12px; display: inline; vertical-align: -2px }
+.drag-handle { color: var(--muted); cursor: grab; padding: 2px 0; margin-top: 2px; touch-action: none }
+.drag-handle svg { width: 16px; height: 16px }
+.task.is-dragging { opacity: 0.5; background: var(--pale) }
+.manual-list-info { font-size: 12px; padding: 2px 2px 4px }
+.group-card { border: 0.5px solid var(--edge); border-radius: var(--radius-md); background: var(--soft); overflow: hidden }
+.group-head {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 10px 12px; background: var(--panel);
+}
+.group-toggle { background: transparent; box-shadow: none; border: none; padding: 2px 4px; display: inline-flex; align-items: center; gap: 6px; min-height: 28px; flex: 1 1 180px; text-align: left; color: var(--fg) }
+.group-toggle:hover { background: transparent; color: var(--blue) }
+.group-toggle svg { width: 16px; height: 16px; color: var(--muted); flex: none }
+.group-title { overflow-wrap: anywhere }
+.group-stats { font-size: 12px; flex: 2 1 260px }
+.group-progress { width: 90px; height: 6px }
+.group-actions { flex: none }
+.group-act { min-height: 28px; width: 28px; padding: 4px; display: inline-flex; align-items: center; justify-content: center }
+.group-act svg { width: 14px; height: 14px }
+.group-body { padding: 2px 10px 8px; border-top: 0.5px solid var(--edge) }
+.task-ctrl-inline { margin-top: 4px }
+.small-empty { padding: 14px; font-size: 12.5px }
 </style>

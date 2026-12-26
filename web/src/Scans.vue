@@ -2,10 +2,11 @@
 import { ask } from './confirm'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { History, Pause, Play, Plus, X } from 'lucide-vue-next'
+import { History, ListChecks, Pause, Play, Plus, X } from 'lucide-vue-next'
 import { bytes, dashboard, onPush, post, repeat, run, usePage, when } from './api'
 import { modes, reasons, statuses, type Preview, type Scan } from './models'
 import Drawer from './Drawer.vue'
+import SelectionPlanDrawer from './SelectionPlanDrawer.vue'
 
 const props = defineProps<{ embedded?: boolean }>()
 const route = useRoute()
@@ -16,6 +17,8 @@ const open = ref(!!selected)
 const form = ref({ source_id: selected || dashboard.value?.sources?.[0]?.id || 0, mode: 'recent_n', recent: 100, from_id: 1, to_id: 100, from: '', to: '' })
 const preview = ref<Preview>()
 const busy = ref(false)
+const planId = ref('')
+const planBusy = ref(false)
 
 watch(
   () => route.query.source,
@@ -37,7 +40,7 @@ function openNew() {
   open.value = true
 }
 
-defineExpose({ openNew })
+defineExpose({ openNew, openPlan })
 const payload = computed(() => {
   const { source_id, mode, from, to, recent, from_id, to_id } = form.value
   const base = { source_id, mode }
@@ -77,6 +80,30 @@ async function act(id: number, action: string) {
   busy.value = true
   await run(async () => { await post('scans/' + id + '/' + action); await load() })
   busy.value = false
+}
+
+async function openPlan() {
+  if (planBusy.value || !form.value.source_id) return
+  if (!payload.value.source_id) return
+  planBusy.value = true
+  await run(async () => {
+    const body: Record<string, unknown> = { ...payload.value }
+    if (body.mode === 'date_range' && (!form.value.from || !form.value.to)) {
+      body.mode = 'recent_n'
+      body.recent = form.value.recent || 100
+      delete body.from_date
+      delete body.to_date
+    }
+    if (body.mode === 'msg_id_range' && (!body.from_id || !body.to_id)) {
+      body.mode = 'all'
+      delete body.from_id
+      delete body.to_id
+    }
+    const res = await post<{ plan_id: string }>('selection-plans', body)
+    planId.value = res.plan_id
+    open.value = false
+  })
+  planBusy.value = false
 }
 </script>
 <template>
@@ -166,8 +193,19 @@ async function act(id: number, action: string) {
     </form>
     <template #footer>
       <button type="button" @click="open = false">关闭</button>
+      <button type="button" class="select-detail-btn" :disabled="planBusy || busy || !form.source_id" @click="openPlan">
+        <ListChecks />{{ planBusy ? '正在生成明细…' : '查看明细并选择下载' }}
+      </button>
       <button class="primary" form="scan" :disabled="busy || !form.source_id">{{ busy ? '处理中…' : preview ? '确认扫描并入队' : '预览结果' }}</button>
     </template>
   </Drawer>
+  <SelectionPlanDrawer v-if="planId" :plan-id="planId" @close="planId = ''" />
   </div>
 </template>
+<style scoped>
+.select-detail-btn {
+  border-color: color-mix(in srgb, var(--solid) 45%, var(--edge));
+  color: var(--blue);
+  font-weight: 560;
+}
+</style>

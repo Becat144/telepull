@@ -31,6 +31,7 @@ type file struct {
 }
 type Upload struct {
 	c                *client
+	cloud            *cloudUpload
 	db               *store.Store
 	id, session, key string
 	remotePath       string
@@ -40,8 +41,22 @@ type Upload struct {
 	SHA              string
 }
 
-func (u *Upload) Close() { u.c.close() }
+func (u *Upload) Close() {
+	if u.cloud != nil {
+		u.cloud.close()
+		return
+	}
+	if u.c != nil {
+		u.c.close()
+	}
+}
 func (u *Upload) Path() string {
+	if u.cloud != nil {
+		if u.cloud.remotePath == "" {
+			u.cloud.remotePath = cloudRemotePath(u.cloud.acc, u.cloud.objectKey)
+		}
+		return u.cloud.remotePath
+	}
 	if u.remotePath != "" {
 		return u.remotePath
 	}
@@ -59,6 +74,9 @@ func (u *Upload) check(f file, sha string) error {
 func (s Service) Begin(ctx context.Context, acc Account, a store.Task) (*Upload, error) {
 	if acc.Provider == ProviderOneDrive {
 		return s.beginOneDrive(ctx, acc, a)
+	}
+	if acc.Provider == ProviderWebDAV || acc.Provider == ProviderS3 {
+		return s.beginCloud(ctx, acc, a)
 	}
 	c, e := s.connect(ctx, acc)
 	if e != nil {
@@ -122,6 +140,9 @@ func (s Service) Begin(ctx context.Context, acc Account, a store.Task) (*Upload,
 }
 
 func (u *Upload) Write(ctx context.Context, b []byte) error {
+	if u.cloud != nil {
+		return u.writeCloud(ctx, b)
+	}
 	if u.one != nil {
 		return u.writeOneDrive(ctx, b)
 	}

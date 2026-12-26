@@ -17,6 +17,7 @@ import {
 import ProxyBuiltin from './ProxyBuiltin.vue'
 import ProxyExternal from './ProxyExternal.vue'
 import ProxySpeedResult from './ProxySpeedResult.vue'
+import ProxyFailoverRanking from './ProxyFailoverRanking.vue'
 
 const props = defineProps<{ wizard?: boolean }>()
 const emit = defineEmits<{ next: [] }>()
@@ -974,6 +975,12 @@ function maskedIP(ip?: string) {
           @recheck="fetchStatus" @next="emit('next')"
         />
       </div>
+
+      <ProxyFailoverRanking
+        v-if="nodes.length > 0"
+        :nodes="nodes"
+        :active-node-id="status.active_node_id"
+      />
     </div>
   </section>
 </template>

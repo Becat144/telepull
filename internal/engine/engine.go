@@ -41,6 +41,9 @@ type ExportRequest struct {
 	PeerKey, ChatArg string
 	Last             int
 	FromID, ToID     int64
+	// TopicID 与 ReplyPostID 为零时保持既有导出行为。
+	TopicID     int64
+	ReplyPostID int64
 }
 
 type Message struct {
@@ -68,6 +71,10 @@ type DownloadBatchRequest struct {
 	Stream      func(context.Context, []byte) error
 	Cache       StreamCache
 	DiskReserve uint64
+	// DownloadProxy 仅作用于 tdl dl 子进程，控制会话仍走原有代理租约。
+	DownloadProxy string
+	// BandwidthWait 非空时逐块申请下载令牌，用于确定性限速测试。
+	BandwidthWait func(ctx context.Context, n int) error
 }
 
 type TaskProgress struct{ TaskID, Bytes int64 }

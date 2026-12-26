@@ -90,6 +90,8 @@ type Server struct {
 	rebindAttempts                       int
 	nextRebindAt                         time.Time
 	flow                                 *loginFlow
+	// extState 供 Wave 2A/2B/2C 挂载各自运行时服务，避免并发修改本文件。
+	extState sync.Map
 }
 
 func New(parent context.Context, c config.Config, db *store.Store, api engine.TelegramEngine) (*Server, error) {
@@ -228,6 +230,7 @@ func newRuntime(parent context.Context, c config.Config, db *store.Store, api en
 
 func (s *Server) Close() {
 	s.cancel()
+	s.stopBotWorker()
 	s.profiles.shutdown()
 	if s.notifier != nil {
 		s.notifier.Close()
@@ -293,6 +296,7 @@ func (s *Server) routes() http.Handler {
 	s.registerDrive(private)
 	s.registerQueue(queue)
 	s.registerQuickDownload(queue)
+	s.registerExtRoutes(private, queue)
 	private.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.RLock()
 		defer s.mu.RUnlock()

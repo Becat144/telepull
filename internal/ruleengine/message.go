@@ -17,6 +17,18 @@ type RawMessage struct {
 	Video, Animated             bool
 	DurationSec                 float64
 	Width, Height               int
+	EditDate                    int64
+	Rotation                    int
+	CodecHint                   string
+	TopicID                     int64
+	ReplyToMsgID                int64
+	ReplyToTopID                int64
+	IsForumTopic                bool
+	SenderKind                  string
+	SenderID                    int64
+	SenderName                  string
+	IsForwarded                 bool
+	IsAdmin                     bool
 }
 
 func (m RawMessage) FileUniqueID() string {
@@ -60,7 +72,12 @@ type messageJSON struct {
 	ID, GroupedID       intID
 	Group               intID `json:"grouped_id"`
 	Date                int64
+	EditDate            int64 `json:"edit_date"`
 	Message, Text, File string
+	FromName            string          `json:"from_name"`
+	FromID              *peerIDJSON     `json:"from_id"`
+	FwdFrom             json.RawMessage `json:"fwd_from"`
+	ReplyTo             *replyToJSON    `json:"reply_to"`
 	Media               struct {
 		Document struct {
 			ID, DCID   intID
@@ -73,12 +90,27 @@ type messageJSON struct {
 	}
 }
 
+// peerIDJSON 兼容 gotd 的 user_id/channel_id/chat_id 三选一结构。
+type peerIDJSON struct {
+	UserID    intID `json:"user_id"`
+	ChannelID intID `json:"channel_id"`
+	ChatID    intID `json:"chat_id"`
+}
+
+type replyToJSON struct {
+	ReplyToMsgID intID `json:"reply_to_msg_id"`
+	ReplyToTopID intID `json:"reply_to_top_id"`
+	ForumTopic   bool  `json:"forum_topic"`
+}
+
 type attribute struct {
 	Constructor    string `json:"_"`
 	Type, FileName string
 	File           string `json:"file_name"`
 	Duration       *float64
 	W, H           int
+	Rotation       *int
+	Codec          string
 }
 
 // ParseRawMessage 接受 tdl 导出的 messages 单项，也接受其 raw 对象。
@@ -105,9 +137,32 @@ func ParseRawMessage(data []byte) (RawMessage, error) {
 		DCID:       int64(first(doc.DCID, doc.DC)),
 		Size:       doc.Size,
 		MIMEType:   first(doc.MIMEType, doc.MIME),
+		EditDate:   raw.EditDate,
 	}
 	if m.MsgID <= 0 {
 		return RawMessage{}, errors.New("缺少有效消息 ID")
+	}
+	if p := raw.FromID; p != nil {
+		switch {
+		case p.UserID != 0:
+			m.SenderKind, m.SenderID = "user", int64(p.UserID)
+		case p.ChannelID != 0:
+			m.SenderKind, m.SenderID = "channel", int64(p.ChannelID)
+		case p.ChatID != 0:
+			m.SenderKind, m.SenderID = "chat", int64(p.ChatID)
+		}
+	}
+	m.SenderName = first(raw.FromName, envelope.FromName)
+	if len(raw.FwdFrom) > 0 && !emptyAttribute.Match(raw.FwdFrom) && string(raw.FwdFrom) != "null" {
+		m.IsForwarded = true
+	}
+	if rt := raw.ReplyTo; rt != nil {
+		m.ReplyToMsgID = int64(rt.ReplyToMsgID)
+		m.ReplyToTopID = int64(rt.ReplyToTopID)
+		m.IsForumTopic = rt.ForumTopic
+		if rt.ForumTopic {
+			m.TopicID = int64(first(rt.ReplyToTopID, rt.ReplyToMsgID))
+		}
 	}
 	for _, b := range doc.Attributes {
 		var a attribute
@@ -122,6 +177,12 @@ func ParseRawMessage(data []byte) (RawMessage, error) {
 			m.Width, m.Height = a.W, a.H
 			if a.Duration != nil {
 				m.DurationSec = *a.Duration
+			}
+			if a.Rotation != nil {
+				m.Rotation = *a.Rotation
+			}
+			if a.Codec != "" {
+				m.CodecHint = a.Codec
 			}
 		// 无字段的构造器无法仅凭 JSON 区分，保守地按动图处理。
 		case kind == "documentattributeanimated" || emptyAttribute.Match(b):

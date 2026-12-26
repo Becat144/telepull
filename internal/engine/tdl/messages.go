@@ -139,6 +139,10 @@ func (a *Adapter) exportMessages(ctx context.Context, ns string, r engine.Export
 
 func (a *Adapter) exportMessagesWithProxy(ctx context.Context, ns, rawProxy string, r engine.ExportRequest, numeric bool) (engine.ExportResult, error) {
 	var result engine.ExportResult
+	if r.ReplyPostID > 0 {
+		// 评论导出的对话映射与分页尚未按固定版 tdl 验证，先明确拒绝。
+		return result, errors.New("评论区导出能力未验证，暂不可用")
+	}
 	kind, expected, err := engine.ParsePeerKey(r.PeerKey)
 	if err != nil {
 		return result, err
@@ -187,6 +191,9 @@ func (a *Adapter) exportMessagesWithProxy(ctx context.Context, ns, rawProxy stri
 			return engine.ExportResult{}, errors.New("tdl 原始消息的对话类型或 ID 与请求不符")
 		}
 		seen[m.MsgID] = true
+		if r.TopicID > 0 && m.TopicID != r.TopicID && m.ReplyToTopID != r.TopicID {
+			continue
+		}
 		result.Messages = append(result.Messages, engine.Message{RawMessage: m, JSON: string(data)})
 	}
 	sort.Slice(result.Messages, func(i, j int) bool { return result.Messages[i].MsgID < result.Messages[j].MsgID })

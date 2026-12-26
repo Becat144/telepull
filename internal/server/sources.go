@@ -44,6 +44,9 @@ type sourceView struct {
 	Routing       ruleengine.RoutingConfig `json:"routing"`
 	ContextTag    *store.ContextTagState   `json:"context_tag,omitempty"`
 	InitialScanID int64                    `json:"initial_scan_id,omitempty"`
+	Scope         ruleengine.SourceScope   `json:"scope"`
+	AdPolicy      ruleengine.AdPolicy      `json:"ad_policy"`
+	Health        *store.SourceHealth      `json:"health,omitempty"`
 }
 
 func (s *Server) sourceView(a store.Source) sourceView {
@@ -62,7 +65,19 @@ func (s *Server) sourceView(a store.Source) sourceView {
 			ctxTag = &parsed
 		}
 	}
-	return sourceView{Source: a, Lag: s.poller.ActualPollLagSec(a.ID), Rules: rules, Routing: routing, ContextTag: ctxTag}
+	scope := ruleengine.SourceScope{}
+	if strings.TrimSpace(a.ScopeJSON) != "" {
+		_ = json.Unmarshal([]byte(a.ScopeJSON), &scope)
+	}
+	adPolicy := ruleengine.DefaultAdPolicy()
+	if strings.TrimSpace(a.AdPolicyJSON) != "" && a.AdPolicyJSON != "{}" {
+		_ = json.Unmarshal([]byte(a.AdPolicyJSON), &adPolicy)
+	}
+	var health *store.SourceHealth
+	if h, err := s.db.SourceHealthForView(a.ID); err == nil {
+		health = &h
+	}
+	return sourceView{Source: a, Lag: s.poller.ActualPollLagSec(a.ID), Rules: rules, Routing: routing, ContextTag: ctxTag, Scope: scope, AdPolicy: adPolicy, Health: health}
 }
 
 func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
@@ -87,6 +102,8 @@ type sourceInput struct {
 	Routing         *ruleengine.RoutingConfig `json:"routing"`
 	InitialSyncMode string                    `json:"initial_sync_mode"`
 	InitialRecent   int64                     `json:"initial_recent"`
+	Scope           *ruleengine.SourceScope   `json:"scope"`
+	AdPolicy        *ruleengine.AdPolicy      `json:"ad_policy"`
 }
 
 func (s *Server) saveSource(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +173,31 @@ func (s *Server) saveSource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.RoutingRulesJSON = string(b)
+	}
+	if in.Scope != nil {
+		if err := validateSourceScope(*in.Scope); err != nil {
+			fail(w, 400, err)
+			return
+		}
+		b, err := json.Marshal(in.Scope)
+		if err != nil {
+			fail(w, 400, errors.New("订阅范围序列化失败"))
+			return
+		}
+		a.ScopeJSON = string(b)
+	}
+	if in.AdPolicy != nil {
+		policy, err := normalizeAdPolicy(*in.AdPolicy)
+		if err != nil {
+			fail(w, 400, err)
+			return
+		}
+		b, err := json.Marshal(policy)
+		if err != nil {
+			fail(w, 400, errors.New("广告策略序列化失败"))
+			return
+		}
+		a.AdPolicyJSON = string(b)
 	}
 	a.IsSystem = false
 	if err = s.validateSource(&a); err != nil {

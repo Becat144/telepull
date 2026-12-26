@@ -106,16 +106,21 @@ func (tx *Tx) EnqueueOrRetryTx(req EnqueueRequest) (int64, error) {
 		if a.ExtraTagsJSON == "" {
 			a.ExtraTagsJSON = "[]"
 		}
+		if a.ManualRank == 0 {
+			if err := tx.db.Get(&a.ManualRank, "SELECT COALESCE(max(manual_rank),0)+1024 FROM download_tasks"); err != nil {
+				return 0, err
+			}
+		}
 		err = tx.saveID(&a.ID, `INSERT INTO download_tasks(account_id,source_id,scan_job_id,peer_key,msg_id,grouped_id,
  part_index,part_total,tg_file_unique_id,file_name,file_size,duration_sec,width,height,mime_type,
  caption,msg_date,tdl_msg_json,season_year,episode_num,priority,redownload_strategy,replaces_task_id,
  matched_rule_name,matched_tags_json,resolved_target_dir,resolved_media_mode,resolved_category,
- resolved_template,nfo_genres_json,extra_tags_json,status)
+ resolved_template,nfo_genres_json,extra_tags_json,status,manual_rank,intake_id,codec_hint,pool_id)
  VALUES(:account_id,:source_id,:scan_job_id,:peer_key,:msg_id,:grouped_id,:part_index,:part_total,
  :tg_file_unique_id,:file_name,:file_size,:duration_sec,:width,:height,:mime_type,:caption,:msg_date,
  :tdl_msg_json,:season_year,:episode_num,:priority,:redownload_strategy,:replaces_task_id,
  :matched_rule_name,:matched_tags_json,:resolved_target_dir,:resolved_media_mode,:resolved_category,
- :resolved_template,:nfo_genres_json,:extra_tags_json,'pending') RETURNING id`, a)
+ :resolved_template,:nfo_genres_json,:extra_tags_json,'pending',:manual_rank,:intake_id,:codec_hint,:pool_id) RETURNING id`, a)
 	} else {
 		update := `status='pending',batch_id=NULL,download_verified_at=NULL,verified_size=0,verified_sha256='',
  downloaded_bytes=0,publish_state='',intended_final_path='',staging_path='',final_path='',nfo_generated=0,poster_generated=0`
@@ -184,7 +189,7 @@ func (tx *Tx) StallRequeue(f Fence, maxStallRetries int64) (bool, error) {
 
 func (tx *Tx) Pause(f Fence, reason string) error {
 	switch reason {
-	case "user", "disk_low", "storage_unavailable", "account_mismatch", "auth_expired":
+	case "user", "disk_low", "storage_unavailable", "account_mismatch", "auth_expired", "codec_review", "network_error":
 		return tx.update(f, "status='paused',pause_reason=?", "status IN ('pending','downloading','moving')", reason)
 	default:
 		return errors.New("无效暂停原因")

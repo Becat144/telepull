@@ -33,21 +33,31 @@ const scope = "https://www.googleapis.com/auth/drive.file"
 const (
 	ProviderGoogle   = "google"
 	ProviderOneDrive = "onedrive"
+	ProviderWebDAV   = "webdav"
+	ProviderS3       = "s3"
 	// LocalDestination 表示任务显式覆盖为下载到本地 NAS（忽略订阅的网盘直传分配）。
 	LocalDestination = "local"
 )
 
 // Account 保存单个网盘账号的授权凭据、云端目录与绑定的订阅来源。
 type Account struct {
-	ID       string  `json:"id"`
-	Provider string  `json:"provider"` // "google" | "onedrive"
-	RemoteID string  `json:"remote_id,omitempty"`
-	Email    string  `json:"email,omitempty"`
-	ClientID string  `json:"client_id,omitempty"`
-	Secret   string  `json:"secret,omitempty"`
-	Refresh  string  `json:"refresh,omitempty"`
-	Folder   string  `json:"folder,omitempty"`
-	Sources  []int64 `json:"sources,omitempty"`
+	ID        string  `json:"id"`
+	Provider  string  `json:"provider"` // "google" | "onedrive" | "webdav" | "s3"
+	RemoteID  string  `json:"remote_id,omitempty"`
+	Email     string  `json:"email,omitempty"`
+	ClientID  string  `json:"client_id,omitempty"`
+	Secret    string  `json:"secret,omitempty"`
+	Refresh   string  `json:"refresh,omitempty"`
+	Folder    string  `json:"folder,omitempty"`
+	Endpoint  string  `json:"endpoint,omitempty"`
+	Region    string  `json:"region,omitempty"`
+	Bucket    string  `json:"bucket,omitempty"`
+	AccessKey string  `json:"access_key,omitempty"`
+	SecretKey string  `json:"secret_key,omitempty"`
+	Username  string  `json:"username,omitempty"`
+	Password  string  `json:"password,omitempty"`
+	PathStyle bool    `json:"path_style,omitempty"`
+	Sources   []int64 `json:"sources,omitempty"`
 }
 
 func (a Account) FolderURL() string {
@@ -59,6 +69,17 @@ func (a Account) FolderURL() string {
 		return "https://onedrive.live.com/"
 	case ProviderGoogle:
 		return "https://drive.google.com/drive/folders/" + a.Folder
+	case ProviderWebDAV:
+		return strings.TrimRight(a.Endpoint, "/")
+	case ProviderS3:
+		if a.Bucket == "" {
+			return ""
+		}
+		folder := strings.Trim(a.Folder, "/")
+		if folder == "" {
+			return "s3://" + a.Bucket
+		}
+		return "s3://" + a.Bucket + "/" + folder
 	default:
 		return ""
 	}
@@ -95,7 +116,13 @@ func (cfg Config) SourceDestination(sourceID int64) (string, error) {
 // IsRemote 判断任务最终路径是否为云端地址而非本地磁盘路径。
 func IsRemote(p string) bool {
 	u, err := url.Parse(p)
-	if err != nil || u.Scheme != "https" || u.User != nil {
+	if err != nil || u.User != nil || u.Host == "" {
+		return false
+	}
+	if u.Scheme == "s3" || u.Scheme == "webdav" {
+		return true
+	}
+	if u.Scheme != "https" {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
@@ -137,6 +164,8 @@ func Providers() []ProviderInfo {
 	return []ProviderInfo{
 		{ID: ProviderGoogle, Name: "Google Drive", HasDefaultApp: gID != "" && gSecret != "", NeedsSecret: true},
 		{ID: ProviderOneDrive, Name: "OneDrive", HasDefaultApp: mID != "", NeedsSecret: false},
+		{ID: ProviderWebDAV, Name: "WebDAV", HasDefaultApp: false, NeedsSecret: true},
+		{ID: ProviderS3, Name: "S3 兼容存储", HasDefaultApp: false, NeedsSecret: true},
 	}
 }
 
@@ -155,6 +184,8 @@ type Service struct {
 	DB    *store.Store
 	Key   []byte
 	Proxy proxy.Provider
+	// AllowInsecureLocalTest 仅允许开发/测试环境访问回环 HTTP 存储端点。
+	AllowInsecureLocalTest bool
 }
 
 func (s Service) Load() (Config, error) {
@@ -320,6 +351,33 @@ func (s Service) UpdateRefresh(ctx context.Context, accountID, refresh string) e
 		return nil
 	}
 	return s.save(ctx, cfg)
+}
+
+// ReplaceAccount 按编号整体替换账号（包括目录与来源绑定），用于管理台编辑。
+func (s Service) ReplaceAccount(ctx context.Context, acc Account) (Account, error) {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	cfg, err := s.Load()
+	if err != nil {
+		return Account{}, err
+	}
+	if acc.ID == "" {
+		return Account{}, errors.New("缺少账号编号")
+	}
+	for i := range cfg.Accounts {
+		if cfg.Accounts[i].ID != acc.ID {
+			continue
+		}
+		if acc.Sources == nil {
+			acc.Sources = []int64{}
+		}
+		cfg.Accounts[i] = acc
+		if err := s.save(ctx, cfg); err != nil {
+			return Account{}, err
+		}
+		return acc, nil
+	}
+	return Account{}, sql.ErrNoRows
 }
 
 type client struct {

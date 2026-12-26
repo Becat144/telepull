@@ -2,10 +2,19 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   ArrowUpRight, CheckCircle2, CloudUpload, Copy,
-  HardDrive, RefreshCw, Server, SlidersHorizontal, TriangleAlert,
+  Eraser, FolderInput, HardDrive, Layers, LibraryBig, RefreshCw, Server, SlidersHorizontal, TriangleAlert,
 } from 'lucide-vue-next'
 import { api, bytes, dashboard as d, notify, percent, refresh, repeat, run, when } from './api'
 import type { Settings } from './models'
+import DuplicatesPanel from './DuplicatesPanel.vue'
+import StoragePoolsPanel from './StoragePoolsPanel.vue'
+import RetentionTrashPanel from './RetentionTrashPanel.vue'
+import LibraryImportDrawer from './LibraryImportDrawer.vue'
+
+type StorageTab = 'overview' | 'duplicates' | 'pools' | 'retention'
+const activeTab = ref<StorageTab>('overview')
+const showImportDrawer = ref(false)
+const importReloadKey = ref(0)
 
 /** 云盘配额响应结构（对应 GET /api/drive/quotas） */
 interface DriveQuota {
@@ -151,6 +160,8 @@ function findDriveAccount(id: string) {
 function providerLabel(provider?: string) {
   if (provider === 'onedrive') return 'OneDrive'
   if (provider === 'google') return 'Google Drive'
+  if (provider === 'webdav') return 'WebDAV'
+  if (provider === 's3') return 'S3 兼容存储'
   return '云盘账号'
 }
 
@@ -184,6 +195,9 @@ async function copyPath(path: string, label = '路径') {
         <small v-if="lastUpdatedAt" class="muted">更新于 {{ when(lastUpdatedAt) }}</small>
       </div>
       <div class="hub-actions">
+        <button type="button" class="primary" @click="showImportDrawer = true">
+          <FolderInput />导入存量视频
+        </button>
         <button type="button" :disabled="refreshing" @click="reloadAll(true)">
           <RefreshCw :class="{ 'spin-icon': refreshing }" />
           {{ refreshing ? '刷新中…' : '刷新容量与配额' }}
@@ -196,6 +210,32 @@ async function copyPath(path: string, label = '路径') {
         </RouterLink>
       </div>
     </div>
+
+    <!-- 存储管理子功能分段切换 -->
+    <div class="hub-seg-bar">
+      <div class="nav tabs" role="tablist" aria-label="存储管理功能分段">
+        <button type="button" role="tab" :aria-selected="activeTab === 'overview'" :class="{ chosen: activeTab === 'overview' }" @click="activeTab = 'overview'">
+          <HardDrive />容量与卷概览
+        </button>
+        <button type="button" role="tab" :aria-selected="activeTab === 'duplicates'" :class="{ chosen: activeTab === 'duplicates' }" @click="activeTab = 'duplicates'">
+          <LibraryBig />去重与重复文件
+        </button>
+        <button type="button" role="tab" :aria-selected="activeTab === 'pools'" :class="{ chosen: activeTab === 'pools' }" @click="activeTab = 'pools'">
+          <Layers />多存储池
+        </button>
+        <button type="button" role="tab" :aria-selected="activeTab === 'retention'" :class="{ chosen: activeTab === 'retention' }" @click="activeTab = 'retention'">
+          <Eraser />自动清理与回收站
+        </button>
+      </div>
+    </div>
+
+    <template v-if="activeTab !== 'overview'">
+      <DuplicatesPanel v-if="activeTab === 'duplicates'" :key="'dup-' + importReloadKey" />
+      <StoragePoolsPanel v-else-if="activeTab === 'pools'" />
+      <RetentionTrashPanel v-else-if="activeTab === 'retention'" />
+    </template>
+
+    <template v-if="activeTab === 'overview'">
 
     <!-- 磁盘空间不足或存储组件异常告警 -->
     <div v-if="d?.disk_paused" class="notice warn">
@@ -402,6 +442,13 @@ async function copyPath(path: string, label = '路径') {
         {{ providerLabel(acc.provider) }} · {{ acc.email || acc.id }} · 暂不支持读取配额
       </small>
     </section>
+    </template>
+
+    <LibraryImportDrawer
+      v-if="showImportDrawer"
+      @close="showImportDrawer = false"
+      @imported="importReloadKey++; reloadAll(false)"
+    />
   </div>
 </template>
 
@@ -437,6 +484,8 @@ async function copyPath(path: string, label = '路径') {
 .spin-icon {
   animation: storage-spin 0.9s linear infinite;
 }
+
+.hub-seg-bar { overflow-x: auto; }
 
 @keyframes storage-spin {
   from { transform: rotate(0deg); }

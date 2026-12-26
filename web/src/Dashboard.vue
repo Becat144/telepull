@@ -4,9 +4,12 @@ import {
   Activity, ArrowUpRight, CheckCircle2, Clock3, CloudDownload,
   Cloud, Crown, HardDrive, Link2, Pause, Radio, Server, TriangleAlert, Video,
 } from 'lucide-vue-next'
-import { api, bytes, dashboard as d, duration, percent, post, rate, rateParts, refresh, repeat, run, samples, speed, when } from './api'
-import { statuses } from './models'
+import { api, bytes, dashboard as d, duration, errorText, notify, percent, post, rate, rateParts, refresh, repeat, run, samples, speed, when } from './api'
+import { statuses, type AssetCardView, type Task } from './models'
 import { taskStorage, videoName } from './videoStorage'
+import StatsPanel from './StatsPanel.vue'
+import HealthMetricsPanel from './HealthMetricsPanel.vue'
+import AssetDetailDrawer from './AssetDetailDrawer.vue'
 
 defineEmits<{ connect: []; quick: [] }>()
 
@@ -58,6 +61,32 @@ const areaPoints = computed(() => {
 const lastPoint = computed(() => coords.value[coords.value.length - 1])
 const speedParts = computed(() => rateParts(speed.value))
 const busy = ref(false)
+const openAssetId = ref<number>()
+const openAssetInitial = ref<Partial<AssetCardView>>()
+
+async function openRecentAsset(t: Task) {
+  try {
+    const res = await api<{ items?: AssetCardView[] }>('assets?page=1&page_size=30&q=' + encodeURIComponent(t.file_name || ''))
+    const hit = (res.items || []).find(a => a.task_id === t.id || (a.file_name === t.file_name && a.final_path === t.final_path))
+      || (res.items || []).find(a => a.task_id === t.id)
+    if (hit) {
+      openAssetInitial.value = hit
+      openAssetId.value = hit.id
+      return
+    }
+    const byTask = await api<{ items?: AssetCardView[] }>('assets?task_id=' + t.id + '&page=1&page_size=1')
+    const hit2 = byTask.items?.[0]
+    if (hit2) {
+      openAssetInitial.value = hit2
+      openAssetId.value = hit2.id
+      return
+    }
+  } catch (e) {
+    notify(errorText(e), true)
+    return
+  }
+  notify('该任务尚未建立媒体库资产索引，可在「任务 → 媒体库」中检索', true)
+}
 const componentLinks = [
   { key: 'engine' as const, label: '引擎', to: '/settings/logs' },
   { key: 'proxy' as const, label: '代理', to: '/connect/proxy' },
@@ -187,7 +216,7 @@ async function pauseDownload() {
           <RouterLink class="link" :to="{ path: '/tasks/history', query: { status: 'completed' } }">查看历史<ArrowUpRight /></RouterLink>
         </div>
         <div v-if="d.recent?.length" class="record-list">
-          <div v-for="t in d.recent" :key="t.id" class="record">
+          <div v-for="t in d.recent" :key="t.id" class="record recent-clickable" role="button" tabindex="0" @click="openRecentAsset(t)" @keydown.enter="openRecentAsset(t)">
             <div class="grow">
               <strong class="clip" :title="t.final_path">{{ videoName(t) }}</strong>
               <small>
@@ -266,9 +295,21 @@ async function pauseDownload() {
         </section>
       </div>
     </div>
+
+    <StatsPanel />
+    <HealthMetricsPanel />
+
+    <AssetDetailDrawer
+      v-if="openAssetId"
+      :asset-id="openAssetId"
+      :initial="openAssetInitial"
+      @close="openAssetId = undefined"
+    />
   </div>
 </template>
 
 <style scoped>
 .component-pill { text-decoration: none }
+.recent-clickable { cursor: pointer; border-radius: 10px; padding-inline: 6px; margin-inline: -6px }
+.recent-clickable:hover { background: var(--soft) }
 </style>

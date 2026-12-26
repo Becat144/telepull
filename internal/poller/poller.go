@@ -21,6 +21,8 @@ type Poller struct {
 	Now           func() time.Time
 	OnError       func(int64, error)
 	ProxyReady    func() bool
+	// OnSavedCommand 在收藏夹指令回执随水位事务提交后触发；Server 负责接线执行。
+	OnSavedCommand func(cmd string, msgID int64)
 	mu            sync.Mutex
 	lag           map[int64]int64
 	cancel        context.CancelFunc
@@ -99,6 +101,7 @@ func (p *Poller) poll(ctx context.Context, id int64, k engine.Kind) error {
 		}
 	}
 	now := p.Now().Unix()
+	var pending []SavedCommand
 	e = p.DB.Write(ctx, func(tx *store.Tx) error {
 		cur, e := tx.Source(id)
 		if e != nil {
@@ -118,15 +121,25 @@ func (p *Poller) poll(ctx context.Context, id int64, k engine.Kind) error {
 		if e != nil {
 			return e
 		}
-		m := Merge{Source: cur, Rule: r, GlobalRouting: p.GlobalRouting, AllowedRoots: p.AllowedRoots}
+		m := Merge{Source: cur, Rule: r, GlobalRouting: p.GlobalRouting, AllowedRoots: p.AllowedRoots, RealtimePoll: k == engine.Poll}
 		if e = m.Apply(tx, msgs, false, now); e != nil {
 			return e
 		}
+		pending = m.DrainCommands()
 		if end < latest {
 			return tx.CatchUp(id, end)
 		}
 		return tx.PollAt(id, end, now)
 	})
+	if e == nil && len(pending) > 0 {
+		if hook := p.savedCommandHook(); hook != nil {
+			go func() {
+				for _, c := range pending {
+					hook(c.Cmd, c.MsgID)
+				}
+			}()
+		}
+	}
 	if e == nil && end < latest {
 		p.ReloadSources()
 	}
@@ -136,6 +149,14 @@ func (p *Poller) poll(ctx context.Context, id int64, k engine.Kind) error {
 		p.mu.Unlock()
 	}
 	return e
+}
+
+// savedCommandHook 优先使用显式回调，其次取 Server 按 Store 登记的执行器。
+func (p *Poller) savedCommandHook() func(string, int64) {
+	if p.OnSavedCommand != nil {
+		return p.OnSavedCommand
+	}
+	return store.SavedCommandHook(p.DB)
 }
 
 func (p *Poller) ReloadSources() {
