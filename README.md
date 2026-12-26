@@ -4,26 +4,26 @@
 
 <br />
 
-[![Version](https://img.shields.io/badge/version-v2.0-1D63ED?style=flat-square)](https://github.com/Becat144/telepull)
-[![fnOS](https://img.shields.io/badge/fnOS-1.2.0%2B%20(.fpk)-0EA5E9?style=flat-square)](#3-分钟快速上手)
+[![Version](https://img.shields.io/badge/version-v2.5.0-1D63ED?style=flat-square)](docs/releases.md)
+[![fnOS](https://img.shields.io/badge/fnOS-1.2.0%2B%20(.fpk)-0EA5E9?style=flat-square)](#下载与版本信息)
 [![Synology](https://img.shields.io/badge/Synology-DSM%207%2B%20(.spk)-10B981?style=flat-square)](docs/synology-dsm7-guide.md)
 [![Arch](https://img.shields.io/badge/arch-x86__64%20%7C%20ARM64-6366F1?style=flat-square)](#构建双架构安装包)
 [![Stack](https://img.shields.io/badge/stack-Go%20%2B%20Vue%203%20%2B%20SQLite-334155?style=flat-square)](#本地开发与-mock-模式)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=flat-square)](LICENSE)
 
 <p>
-  <strong>NAS 原生免 Docker 的 Telegram 视频自动同步、<code>#标签</code> 智能分流与影视归档工具</strong><br />
+  <strong>NAS 原生免 Docker 的 Telegram 视频自动同步、<code>#标签</code> 智能分流、媒体库管理与影视归档工具</strong><br />
   使用自己的 Telegram 账号扫码授权，无需申请 <code>api_id</code> 或 <code>api_hash</code>。请仅下载有权访问和保存的内容。
 </p>
 
 <p>
+  <a href="#界面预览与功能导览">🖼️ 界面预览</a> ·
   <a href="#核心特性">✨ 核心特性</a> ·
-  <a href="#工作原理">🧭 工作原理</a> ·
+  <a href="#下载与版本信息">⬇️ 下载与校验</a> ·
+  <a href="docs/releases.md">📝 更新日志</a> ·
   <a href="#3-分钟快速上手">🚀 快速上手</a> ·
   <a href="docs/synology-dsm7-guide.md">📘 群晖 DSM 7 指南</a> ·
-  <a href="#核心玩法">🎯 核心玩法</a> ·
-  <a href="#本地开发与-mock-模式">🛠️ 本地开发</a> ·
-  <a href="#构建双架构安装包">📦 构建打包</a>
+  <a href="#本地开发与-mock-模式">🛠️ 本地开发</a>
 </p>
 
 </div>
@@ -35,17 +35,108 @@
 
 ---
 
+## 界面预览与功能导览
+
+> 以下截图均来自本地 **Mock 演示模式**（使用演示账号与虚拟路径 `/vol1/tg-fnos-dl`），不包含任何真实个人信息。
+
+### 1. 总览与系统健康监控
+
+实时掌握下载速率、任务状态、存储空间、账号与引擎健康度，并内置**按日 / 周 / 月下载统计**、频道入库排行及系统进程资源趋势监控。
+
+<p align="center">
+  <img src="docs/images/screenshots/dashboard.png" alt="TelePull 总览与监控仪表盘" width="96%" />
+</p>
+
+### 2. 下载队列与媒体库管理
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <p><strong>进行中队列（排序 · 分组 · 批处理）</strong><br />支持按订阅源 / 入队批次 / 日期 / 分类分组，提供安全暂停、定时恢复、封面预览与列表导出。</p>
+      <img src="docs/images/screenshots/tasks.png" alt="下载队列页面" width="100%" />
+    </td>
+    <td width="50%" valign="top">
+      <p><strong>媒体库（海报墙 · 网格 · 列表）</strong><br />统一浏览 Telegram 下载与外部导入视频，支持完整性检查、自动补档、九宫格预览与转码管理。</p>
+      <img src="docs/images/screenshots/media-library.png" alt="媒体库页面" width="100%" />
+    </td>
+  </tr>
+</table>
+
+### 3. 订阅管理与联合资源浏览
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <p><strong>订阅源与批量订阅</strong><br />集中管理频道、群组与收藏夹监听状态，支持批量导入订阅与健康度巡检。</p>
+      <img src="docs/images/screenshots/sources.png" alt="订阅源管理页面" width="100%" />
+    </td>
+    <td width="50%" valign="top">
+      <p><strong>资源浏览（联合搜索 · 下载计划）</strong><br />在不自动下载的前提下为已订阅频道建立本地候选索引，支持按 <code>#标签</code> / 短语搜索并勾选入队。</p>
+      <img src="docs/images/screenshots/catalog.png" alt="资源浏览页面" width="100%" />
+    </td>
+  </tr>
+</table>
+
+### 4. `#标签` 智能路由与存储管理
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <p><strong>分类与路由（全局规则 · 黑白名单）</strong><br />支持从已下载视频提取高频 <code>#标签</code> 一键建规则、多标签策略与存量文件整理预览。</p>
+      <img src="docs/images/screenshots/routing.png" alt="分类与路由页面" width="100%" />
+    </td>
+    <td width="50%" valign="top">
+      <p><strong>存储管理（多存储池 · 去重 · 回收站）</strong><br />统一查看 NAS 卷、云盘配额、重复文件去重、多存储池策略、自动清理与外部存量视频导入。</p>
+      <img src="docs/images/screenshots/storage.png" alt="存储管理页面" width="100%" />
+    </td>
+  </tr>
+</table>
+
+### 5. 多账号管理与下载调度设置
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <p><strong>多账号管理与跨账号去重</strong><br />支持多个 Telegram 账号同时在线、独立会话与代理、DC 节点延迟建议及可选双通道加速。</p>
+      <img src="docs/images/screenshots/connect-account.png" alt="Telegram 账号管理页面" width="100%" />
+    </td>
+    <td width="50%" valign="top">
+      <p><strong>下载与归档（调度 · 限速 · 额度 · 转码）</strong><br />内置速度档位、归档布局、基础与广告过滤、分时段下载计划、带宽限速、每日额度与自动转码策略。</p>
+      <img src="docs/images/screenshots/settings-download.png" alt="下载与归档设置页面" width="100%" />
+    </td>
+  </tr>
+</table>
+
+---
+
+## 下载与版本信息
+
+安装包与校验和发布于 **[GitHub Releases](https://github.com/Becat144/telepull/releases)**，完整版本变更与文件说明请查看 **[更新日志与下载信息页](docs/releases.md)**。
+
+| 平台 | 安装包命名格式 | 架构 | 适用系统 |
+| :--- | :--- | :--- | :--- |
+| **飞牛 fnOS** | `tg-fnos-dl-<version>-x86.fpk` | `x86_64` | fnOS `1.2.0+` |
+| **飞牛 fnOS** | `tg-fnos-dl-<version>-arm.fpk` | `ARM64` (`aarch64`) | fnOS `1.2.0+` |
+| **群晖 DSM 7** | `tg-syno-dl-<version>-x86_64.spk` | `x86_64` | DSM `7.0+` |
+| **群晖 DSM 7** | `tg-syno-dl-<version>-arm64.spk` | `ARM64` (`aarch64`) | DSM `7.0+` |
+
+> [!TIP]
+> 首次安装推荐先核对 Release 页面附带的 `SHA256SUMS.txt`；不含内置 `sing-box` 的轻量包以 `-lite.fpk` / `-lite.spk` 结尾。
+
+---
+
 ## 核心特性
 
 | 能力模块 | 说明 |
 | :--- | :--- |
 | 🖥️ **NAS 原生免 Docker** | Vue 3 管理台内嵌于单一 Go 静态服务，无需 Node.js / Python / Docker；提供飞牛 `.fpk` 与群晖 `.spk` 双平台 `x86_64` / `ARM64` 安装包 |
 | 🔐 **免 API 凭证 · 多账号在线** | 直接扫码 / 手机号 / `tdata` 登录，无需申请 `api_id`；支持**多个 Telegram 账号同时在线**、统一任务队列汇总与**跨账号视频去重** |
-| 🏷️ **`#标签` 智能分流 & 遥控器** | 订阅级白名单/黑名单、`OR / AND / NOT` 规则组合、跨授权目录直投、同卷硬链接多分类归档，支持**收藏夹发标签遥控无标签视频** |
-| 🌐 **内置 `sing-box` 代理核心** | 标准包内置 `sing-box v1.14.11`（无需 root/TUN），支持 VLESS / VMess / Trojan / SS / Hysteria2 / AnyTLS 及订阅/Clash YAML 导入测速；另提供 **Lite 轻量版** |
-| ☁️ **本地 NAS + Google Drive 直传** | 支持本地授权目录防覆盖归档、Linux 挂载卷掉线保护，以及 **Google Drive 边下载边上传**（硬盘滚动缓存 / `/dev/shm` 内存缓存，不留本地副本） |
-| 🎬 **影视媒体库无缝联动** | 自动生成 `.nfo` 与本地封面/海报（支持剧集 / 电影 / 平铺三种布局），命中的 `#标签` 自动写入 `<genre>` / `<tag>`，支持入库刷新回调 |
-| ⚡ **随手下 & 消息通知** | 顶部常驻单链接/合集随手下、iOS 快捷指令 Webhook API；支持 Telegram Bot / 飞书 / 企业微信 / Bark / 通用 Webhook 推送 |
+| 🎬 **媒体库 & 资源浏览 (v2.5)** | 内置海报墙 / 网格 / 列表媒体库，支持完整性检查、九宫格预览、自动转码（Remux / H.264 / HEVC）、频道联合搜索与选择下载计划 |
+| 🏷️ **`#标签` 智能分流 & 广告过滤** | 订阅级白名单/黑名单、`OR / AND / NOT` 规则组合、跨授权目录直投、同卷硬链接、广告过滤与规则模板、**收藏夹遥控无标签视频** |
+| ⏱️ **调度限速 & 队列分组 (v2.5)** | 支持分时段下载计划（IANA 时区）、SOCKS5 限速桶、每日下载额度、智能并发调节、队列分组排序与已跳过视频回溯 |
+| 🗄️ **多存储池 & 云端协议 (v2.5)** | 除本地 NAS 卷与 **Google Drive 边下边传** 外，新增多存储池、重复文件去重、自动清理与回收站、**WebDAV / S3 云存储适配** |
+| 🌐 **内置 `sing-box` 代理核心** | 标准包内置 `sing-box v1.14.11`（无需 root/TUN），支持 VLESS / VMess / Trojan / SS / Hysteria2 / AnyTLS、订阅导入测速与**代理自愈排行** |
+| 🤖 **Bot 指令 · 统计备份 · 健康监控 (v2.5)** | 支持 Telegram Bot 远程指令、配置备份恢复、按日/周/月下载统计与频道排行、系统进程与资源趋势监控、飞书/企微/Bark/Webhook 通知 |
 
 ---
 
