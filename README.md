@@ -4,7 +4,7 @@
 
 <br />
 
-[![Version](https://img.shields.io/badge/release-v2.5.6-1D63ED?style=flat-square)](docs/releases.md)
+[![Version](https://img.shields.io/badge/release-v2.5.10-1D63ED?style=flat-square)](docs/releases.md)
 [![fnOS](https://img.shields.io/badge/fnOS-1.2.0%2B%20(.fpk)-0EA5E9?style=flat-square)](#下载与版本信息)
 [![Synology](https://img.shields.io/badge/Synology-DSM%207%2B%20(.spk)-10B981?style=flat-square)](docs/synology-dsm7-guide.md)
 [![Arch](https://img.shields.io/badge/arch-x86__64%20%7C%20ARM64-6366F1?style=flat-square)](#构建双架构安装包)
@@ -37,7 +37,7 @@
 
 ## 界面预览与功能导览
 
-> 下方截图来自 **v2.5.6 新版工作台（Mock 演示模式）**。从 v2.5.1 及更早版本升级时，可对照下表快速找到对应入口。
+> 下方截图来自 **v2.5.10 新版工作台（Mock 演示模式）**。从 v2.5.1 及更早版本升级时，可对照下表快速找到对应入口。
 
 | 想做什么 | 新版工作台 (v2.5.5+) | 旧版 (v2.5.1 及更早) |
 | --- | --- | --- |
@@ -84,7 +84,7 @@
       <img src="docs/images/screenshots/sources.png" alt="订阅源管理页面" width="100%" />
     </td>
     <td width="50%" valign="top">
-      <p><strong>资源浏览（联合搜索 · 下载计划）</strong><br />在不自动下载的前提下为已订阅频道建立本地候选索引，支持按 <code>#标签</code> / 短语搜索并勾选入队。</p>
+      <p><strong>资源浏览（高清预览 · 联合搜索 · 下载计划）</strong><br />在不自动下载完整视频的前提下建立本地候选索引，支持高清缩略图渐进缓存、未下载视频在线流式预览、<code>#标签</code> 搜索与勾选入队。</p>
       <img src="docs/images/screenshots/catalog.png" alt="资源浏览页面" width="100%" />
     </td>
   </tr>
@@ -124,7 +124,7 @@
 
 ## 下载与版本信息
 
-从 **[GitHub Releases](https://github.com/Becat144/telepull/releases)** 下载正式安装包和同版校验清单。**[更新日志与下载信息页](docs/releases.md)** 汇总了最新 `v2.5.6` 双平台正式包及历史版本的 SHA-256 校验值。
+从 **[GitHub Releases](https://github.com/Becat144/telepull/releases)** 下载正式安装包和同版校验清单。**[更新日志与下载信息页](docs/releases.md)** 汇总了最新 `v2.5.10` 双平台正式包及历史版本的 SHA-256 校验值。
 
 | 平台 | 安装包命名格式 | 架构 | 适用系统 |
 | :--- | :--- | :--- | :--- |
@@ -247,9 +247,9 @@ flowchart LR
 
 ### 资源浏览与媒体库
 
-- **先挑选再下载**。进入「资源浏览」，点击「同步频道索引」。同步只更新本地候选列表，不会自动下载视频。按订阅源、文件名、文案或 `#标签` 查找，勾选后点击「选入下载计划」，核对后再提交。
+- **先预览挑选再下载**。进入「资源浏览」，点击「同步频道索引」更新本地候选列表（不会自动下载完整视频）。卡片支持按需限流拉取并缓存 Telegram `"m"` 档高清缩略图（先平滑预览占位、后自动升级高清）；点击封面「预览」可直接在线流式播放未下载视频（支持进度条拖拽与过期引用自动刷新），按订阅源、文件名、文案或 `#标签` 勾选后点击「选入下载计划」提交。
 - **查找已入库的视频**。在「媒体库」组合筛选订阅源、类型、标签、入库时间和文件大小。例如选择「近 7 天入库」和「至少 1 GiB」可找出最近入库的大文件。时间按入库时刻计算，与频道发帖时间无关。点击「清除筛选」恢复全部结果。
-- **查看封面**。任务优先使用本地封面，符合条件的本地视频可通过 FFmpeg 按需截帧并缓存。未完成或网盘直传的任务可显示已保存消息中的预览图。列表滚动不会为补图重新下载视频，显示「无图片」时可查看任务状态确认下载结果。
+- **查看封面**。任务与媒体库优先使用本地封面，符合条件的本地视频可通过 FFmpeg 按需截帧并缓存；未完成或网盘直传的任务可显示已保存消息中的预览图。
 
 ### ⚡ 单链接「随手下」与通知联动
 

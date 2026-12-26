@@ -1,6 +1,6 @@
 # 版本更新日志与下载信息（Releases）
 
-> 从 **[GitHub Releases](https://github.com/Becat144/telepull/releases)** 下载正式版。当前最新正式版为 **[v2.5.6](https://github.com/Becat144/telepull/releases/tag/v2.5.6)**，同时提供飞牛 `.fpk` 和群晖 `.spk` 双平台安装包。
+> 从 **[GitHub Releases](https://github.com/Becat144/telepull/releases)** 下载正式版。当前最新正式版为 **[v2.5.10](https://github.com/Becat144/telepull/releases/tag/v2.5.10)**，同时提供飞牛 `.fpk` 和群晖 `.spk` 双平台安装包。
 
 ## 校验安装包
 
@@ -8,17 +8,40 @@
 
 ```bash
 # Linux
-sha256sum tg-fnos-dl-2.5.6-x86.fpk
+sha256sum tg-fnos-dl-2.5.10-x86.fpk
 # macOS
-shasum -a 256 tg-fnos-dl-2.5.6-x86.fpk
+shasum -a 256 tg-fnos-dl-2.5.10-x86.fpk
 ```
 
 ```powershell
 # Windows PowerShell
-Get-FileHash -Algorithm SHA256 .\tg-fnos-dl-2.5.6-x86.fpk
+Get-FileHash -Algorithm SHA256 .\tg-fnos-dl-2.5.10-x86.fpk
 ```
 
-## v2.5.6（GitHub 最新正式版）
+## v2.5.10（GitHub 最新正式版）
+
+发布日期：`2026-12-27`
+
+### 核心新增与体验优化
+
+- **资源浏览高清缩略图按需拉取与缓存**：只读复用 `tdl` 会话，通过内置 MTProto 客户端（自动走当前代理与多 DC 连接池、带 `FLOOD_WAIT` 退避与有界队列限流）异步拉取 Telegram `"m"` 档高清缩略图并落盘缓存；前端先以平滑高斯模糊图占位，补图完成后自动无感切换为高清封面。
+- **未下载视频在线流式预览**：点击「资源浏览」卡片封面即可打开视频预览弹窗；未下载视频基于 `upload.getFile`（512 KiB 分片缓存 + HTTP `Range` 请求）按需取流播放与拖拽进度条，无需完整下载视频；支持 `FILE_REFERENCE` 过期时自动重读单条消息刷新引用，并在取流失败时提供明确的诊断提示。
+- **顶栏、侧栏与 Toast 交互修复**：右上角顶栏外置深色 / 浅色主题一键切换按钮，精简头像菜单中的重复入口；恢复左下角侧栏底部当前版本号展示；修复浅色主题下底部胶囊 Toast 提示文字对比度不足的问题。
+
+### 安装包与校验信息
+
+| 文件名 | 平台 / 架构 | 大小 | SHA-256 |
+| :--- | :--- | :--- | :--- |
+| `tg-fnos-dl-2.5.10-x86.fpk` | 飞牛 fnOS · `x86_64` | 46.1 MB (48,289,506 B) | `444c7d10521f38cbfd6da51d0b0793b5e54ec071c54118cd260ed11af0380638` |
+| `tg-fnos-dl-2.5.10-arm.fpk` | 飞牛 fnOS · `ARM64` | 42.0 MB (44,068,400 B) | `1e91bff7e94eca3414bf2791ed6338eea52fdffd85da3ff10ee6212262953a2c` |
+| `tg-syno-dl-2.5.10-x86_64.spk` | 群晖 DSM 7 · `x86_64` | 46.3 MB (48,527,360 B) | `a199d321cd0eb1f70c7b69e7447c549faf80b1f3e0476d9ee1388d765ab371aa` |
+| `tg-syno-dl-2.5.10-arm64.spk` | 群晖 DSM 7 · `ARM64` | 42.2 MB (44,288,000 B) | `750c4c2f1bba956c34b010750edd3edbdc4ede60d4a024703cf577141ca53449` |
+
+> 完整校验文件 `SHA256SUMS.txt` 随 [v2.5.10 Release](https://github.com/Becat144/telepull/releases/tag/v2.5.10) 一并提供。
+
+---
+
+## v2.5.6
 
 发布日期：`2026-12-26`
 
