@@ -1,10 +1,52 @@
 # 版本更新日志与下载信息（Releases）
 
-> 所有正式安装包与校验文件均发布在 **[GitHub Releases](https://github.com/Becat144/telepull/releases)**。安装前请根据设备 CPU 架构选择对应包，并建议核对 `SHA256SUMS.txt`。
+> 从 **[GitHub Releases](https://github.com/Becat144/telepull/releases)** 下载正式版。当前公开的 [v2.5.1](https://github.com/Becat144/telepull/releases/tag/v2.5.1) 同时提供飞牛 `.fpk` 和群晖 `.spk`。下方两个较新的版本仅记录飞牛本地构建，尚未发布到 GitHub。
+
+## 校验安装包
+
+下载对应平台和架构的安装包及同一 Release 的 `SHA256SUMS.txt`。在下载目录中执行以下命令之一，将结果与清单中**同名文件**的 SHA-256 逐位核对。请将示例文件名换成实际下载的文件名。若不一致，请停止安装并重新下载。
+
+```bash
+# Linux
+sha256sum tg-fnos-dl-2.5.1-x86.fpk
+# macOS
+shasum -a 256 tg-fnos-dl-2.5.1-x86.fpk
+```
+
+```powershell
+# Windows PowerShell
+Get-FileHash -Algorithm SHA256 .\tg-fnos-dl-2.5.1-x86.fpk
+```
+
+## 飞牛本地构建记录
+
+### v2.5.6
+
+「存储管理」区分 NAS 本地卷和挂载存储，单独列出云盘账号配额。挂载点未提供总容量时显示「容量未知」。此时可到 NAS 上核实实际可用空间，避免误判为磁盘已满。
+
+### v2.5.5
+
+相较于 v2.5.1，新版管理台有以下变化。旧版用户可查阅 [导航对照表](../README.md#界面预览与功能导览)。
+
+- **工作台**集中提供链接解析、批量导入、添加订阅、历史扫描和任务控制。按 `Ctrl+K` 或 `⌘K` 可搜索功能、频道和最近入库的视频。
+- **下载任务**整合进行中、已完成、跨账号队列和归档查缺。「媒体库」与「资源浏览」可从侧栏直接进入，原有 `/tasks/library`、`/sources/catalog` 和 `/all-tasks` 路径仍然有效。
+- **媒体库**支持按近 1、7、30 或 90 天入库筛选。大小分为小于 100 MiB、从 100 MiB 到不足 1 GiB、至少 1 GiB 三档。修复使用偏移量翻页时查询失败的问题。
+- **封面预览**可复用已归档视频的封面。本地任务缺少海报时可用 FFmpeg 截帧并缓存，无法取得本地图像时可使用已保存的 Telegram 消息缩略图。没有可用图片时显示「无图片」。
+
+### 本地安装包校验值
+
+以下数值仅适用于这四个构建文件，分别与 `SHA256SUMS-2.5.6.txt`、`SHA256SUMS-2.5.5.txt` 核对。自行重新打包后请以本次构建输出为准。
+
+| 飞牛安装包 | 架构 | 字节数 | SHA-256 |
+| --- | --- | ---: | --- |
+| `tg-fnos-dl-2.5.6-x86.fpk` | `x86_64` | 46,772,415 | `2ff85ce737847706f070cf61dff5730ddd82e0d554e296f02cef511b6fd1f47f` |
+| `tg-fnos-dl-2.5.6-arm.fpk` | `ARM64` | 42,651,340 | `206de2d6b556b358ae34656fad34ceb52bdfb913943449be88db83a8346e67a0` |
+| `tg-fnos-dl-2.5.5-x86.fpk` | `x86_64` | 46,771,532 | `2f3c131b2922e740366d06a0912ab67ff6fc2b85a4286543d4e98c9d1adfee52` |
+| `tg-fnos-dl-2.5.5-arm.fpk` | `ARM64` | 42,650,235 | `6d4667f9bee3abe93e25933deb97f32256bbd8c19a59281bf325740ac8532f66` |
 
 ---
 
-## v2.5.1（最新）
+## v2.5.1（GitHub 正式版）
 
 发布日期：`2026-12-26`
 
