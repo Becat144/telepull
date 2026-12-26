@@ -304,6 +304,15 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
           <div class="topbar-actions">
             <button
               type="button"
+              class="icon topbar-icon theme-btn"
+              :aria-label="dark ? '切换浅色主题' : '切换深色主题'"
+              :title="dark ? '切换浅色主题' : '切换深色主题'"
+              @click="theme(true)"
+            >
+              <Sun v-if="dark" /><Moon v-else />
+            </button>
+            <button
+              type="button"
               class="icon topbar-icon bell-btn"
               :class="{ 'has-alerts': hasAlerts }"
               aria-label="通知与告警"
@@ -326,8 +335,6 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
                   <strong class="clip">{{ accountDisplayName }}</strong>
                   <small>{{ dashboard.telegram.online ? 'Telegram 已连接' : 'Telegram 未登录' }}</small>
                 </div>
-                <button type="button" @click="theme(true)"><Sun v-if="dark" /><Moon v-else />{{ dark ? '切换浅色主题' : '切换深色主题' }}</button>
-                <button type="button" @click="openAlerts"><Bell />通知与告警</button>
                 <RouterLink to="/connect/account" @click="user = false"><UserRound />账号与连接</RouterLink>
                 <template v-if="profiles.length > 1">
                   <div class="popup-divider" />

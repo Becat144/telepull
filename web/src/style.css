@@ -75,6 +75,7 @@
   --glass-sheet: #ffffff;
   --glass-alert: #ffffff;
   --glass-toast: #162840;
+  --toast-fg: #f8fafc;
   --glass-highlight: none;
   --scrim-bg: rgba(16, 33, 67, 0.32);
   --blur-chrome: none;
@@ -140,6 +141,7 @@
   --glass-sheet: #1c1c1e;
   --glass-alert: #1c1c1e;
   --glass-toast: #303033;
+  --toast-fg: #f8fafc;
   --glass-highlight: none;
   --scrim-bg: rgba(4, 10, 22, 0.58);
 
@@ -1435,8 +1437,8 @@ progress.low::-moz-progress-bar {
   background: var(--glass-toast);
   backdrop-filter: var(--blur-chrome);
   -webkit-backdrop-filter: var(--blur-chrome);
-  color: var(--fg);
-  border: 0.5px solid var(--edge-strong);
+  color: var(--toast-fg);
+  border: 0.5px solid rgba(255, 255, 255, 0.14);
   border-radius: 999px;
   box-shadow: var(--shadow-pop), var(--glass-highlight);
   padding: 10px 16px 10px 18px;
@@ -1444,6 +1446,11 @@ progress.low::-moz-progress-bar {
   text-align: left;
   font-size: 13px;
   font-weight: 540;
+}
+
+.toast:not(:disabled):hover {
+  background: var(--glass-toast);
+  color: var(--toast-fg);
 }
 
 .toast:not(:disabled):active {
@@ -3442,6 +3449,7 @@ details[open] > summary .disclosure-chevron {
     --glass-sheet: #ffffff;
     --glass-alert: #ffffff;
     --glass-toast: #ffffff;
+    --toast-fg: var(--fg);
   }
   :root[data-theme=dark] {
     --glass-sidebar: #18181a;
@@ -3449,6 +3457,7 @@ details[open] > summary .disclosure-chevron {
     --glass-sheet: #1c1c1e;
     --glass-alert: #242426;
     --glass-toast: #28282c;
+    --toast-fg: #f8fafc;
   }
   aside, .topbar, .drawer, .two-factor, .popup, .toast, .scrim,
   .drawer::backdrop, .two-factor::backdrop {
@@ -4579,7 +4588,7 @@ nav.page-tabs {
 .shell .aside-disk-top, .shell .aside-foot { font-size: 14px; color: var(--fg); }
 .shell .aside-bar { height: 8px; }
 .shell .aside-foot { border: 0; padding-top: 12px; }
-.shell .aside-foot .ver { display: none; }
+.shell .aside-foot .ver { display: inline-flex; font-size: 12px; color: var(--muted); }
 .workspace > .topbar { border: 0; }
 .topbar .topbar-title h2 { font-size: clamp(21px, 1.9vw, 28px); }
 .topbar .global-search-trigger { color: var(--muted); border-color: var(--edge-strong); font-size: 15px; }

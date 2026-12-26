@@ -829,6 +829,7 @@ func (s *Server) clearCatalogCache(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
+	s.clearCatalogThumbCache()
 	respond(w, M{"deleted": deleted}, nil)
 }
 
@@ -876,6 +877,7 @@ func (s *Server) clearSkips(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
+	s.clearCatalogThumbCache()
 	respond(w, M{"deleted": deleted}, nil)
 }
 

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { CheckSquare, Download, Eraser, RefreshCw, Search, Square, SquarePlay, Tags } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
+import { CheckSquare, Download, Eraser, Play, RefreshCw, Search, Square, SquarePlay, Tags, X } from 'lucide-vue-next'
 import { api, appUrl, bytes, dashboard, del, duration, notify, post, query, run, when } from './api'
 import { ask } from './confirm'
 import type { CatalogItemView } from './models'
+import CatalogThumb from './CatalogThumb.vue'
 import SelectionPlanDrawer from './SelectionPlanDrawer.vue'
 import TaskCover from './TaskCover.vue'
 import { useRoute } from 'vue-router'
@@ -279,6 +280,85 @@ function itemTitle(item: CatalogItemView) {
 function itemLink(item: CatalogItemView) {
   return item.message_link || item.link || ''
 }
+
+const previewItem = ref<CatalogItemView | null>(null)
+const previewStreamError = ref('')
+const previewRemote = ref(false)
+const previewAttempt = ref('')
+let previewCheck: AbortController | undefined
+const previewStreamUrl = computed(() => {
+  const item = previewItem.value
+  if (!item) return ''
+  if (!previewRemote.value && item.asset_id && item.asset_id > 0) {
+    return appUrl(`api/assets/${item.asset_id}/stream`)
+  }
+  return appUrl(`api/catalog/items/${item.id}/stream?attempt=${previewAttempt.value}`)
+})
+const previewPosterUrl = computed(() => {
+  const item = previewItem.value
+  if (!item) return ''
+  if (item.asset_id && item.asset_id > 0) {
+    return appUrl(`api/assets/${item.asset_id}/cover?size=medium`)
+  }
+  return appUrl(`api/catalog/items/${item.id}/cover`)
+})
+async function handlePreviewError(event: Event) {
+  const video = event.target as HTMLVideoElement
+  if (!previewItem.value || !video.isConnected) return
+  if (previewItem.value.asset_id && !previewRemote.value) {
+    previewRemote.value = true
+    return
+  }
+  const code = video.error?.code
+  previewStreamError.value = code === 3 || code === 4
+    ? '浏览器无法解码此视频，可下载后使用本地播放器打开'
+    : '视频连接中断，请重试'
+  // 只查询本次播放的错误记录，避免重复触发远程取流。
+  previewCheck?.abort()
+  const check = previewCheck = new AbortController()
+  try {
+    const response = await fetch(previewStreamUrl.value + '&diagnose=1', {
+      signal: check.signal, cache: 'no-store',
+    })
+    if (!response.ok && response.headers.get('content-type')?.includes('application/json')) {
+      const result = await response.json()
+      if (!check.signal.aborted && result.error) previewStreamError.value = result.error
+    } else {
+      await response.body?.cancel()
+    }
+  } catch {
+    if (!check.signal.aborted) previewStreamError.value = '无法连接视频服务，请检查网络后重试'
+  }
+}
+const previewVideo = ref<HTMLVideoElement | null>(null)
+function stopPreview() {
+  previewCheck?.abort()
+  const video = previewVideo.value
+  if (!video) return
+  video.pause()
+  video.removeAttribute('src')
+  video.load()
+}
+onBeforeUnmount(stopPreview)
+function openPreview(item: CatalogItemView) {
+  previewCheck?.abort()
+  previewAttempt.value = Date.now().toString(36) + Math.random().toString(36).slice(2)
+  previewRemote.value = false
+  previewStreamError.value = ''
+  previewItem.value = item
+}
+function closePreview() {
+  stopPreview()
+  previewItem.value = null
+  previewStreamError.value = ''
+}
+function onWindowKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && previewItem.value) {
+    closePreview()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onWindowKeydown))
+onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
 </script>
 
 <template>
@@ -365,7 +445,7 @@ function itemLink(item: CatalogItemView) {
           <span v-else-if="item.task_id" class="pill downloading">已在队列</span>
           <span v-else class="pill">未下载</span>
         </div>
-        <div class="thumb-placeholder">
+        <div class="thumb-placeholder" :class="{ 'is-previewable': true }" role="button" tabindex="0" :aria-label="'预览视频：' + itemTitle(item)" @click="openPreview(item)" @keydown.enter.prevent="openPreview(item)">
           <template v-if="item.asset_id && !failedAssetCovers.has(item.asset_id)">
             <img
               class="catalog-art"
@@ -387,11 +467,11 @@ function itemLink(item: CatalogItemView) {
             tile
           />
           <template v-else>
-            <img v-if="!failedPreviews.has(item.id)" class="catalog-art" loading="lazy" alt=""
-              :src="appUrl('api/catalog/items/' + item.id + '/cover')" @error="failedPreviews.add(item.id)">
+            <CatalogThumb v-if="!failedPreviews.has(item.id)" :item-id="item.id" :alt="itemTitle(item)" @error="failedPreviews.add(item.id)" />
             <span v-else class="no-cover-label">无图片</span>
             <span v-if="itemDuration(item) > 0" class="duration-badge">{{ duration(itemDuration(item)) }}</span>
           </template>
+          <span class="preview-play-pill" aria-hidden="true"><Play />预览</span>
         </div>
         <div class="card-body stack tight">
           <strong class="item-name" :title="itemTitle(item)">{{ itemTitle(item) }}</strong>
@@ -432,6 +512,61 @@ function itemLink(item: CatalogItemView) {
     </div>
 
     <SelectionPlanDrawer v-if="planId" :plan-id="planId" @close="planId = ''" />
+
+    <div v-if="previewItem" class="preview-backdrop" role="dialog" aria-modal="true" :aria-label="'视频预览：' + itemTitle(previewItem)" @click.self="closePreview">
+      <div class="preview-dialog panel stack">
+        <div class="preview-head row split">
+          <div class="stack tight preview-title-wrap">
+            <strong class="preview-title">{{ itemTitle(previewItem) }}</strong>
+            <div class="meta-line row">
+              <span>{{ previewItem.source_title || `来源 #${previewItem.source_id}` }}</span>
+              <span>{{ bytes(itemSize(previewItem)) }}</span>
+              <span v-if="itemDuration(previewItem) > 0">{{ duration(itemDuration(previewItem)) }}</span>
+              <span v-if="previewItem.width && previewItem.height">{{ previewItem.width }}×{{ previewItem.height }}</span>
+              <span>{{ when(previewItem.msg_date).slice(0, 10) }}</span>
+            </div>
+          </div>
+          <button type="button" class="plain preview-close" aria-label="关闭预览" @click="closePreview"><X /></button>
+        </div>
+
+        <div class="preview-player-wrap">
+          <video
+            ref="previewVideo"
+            v-if="!previewStreamError"
+            :key="previewStreamUrl"
+            class="preview-video"
+            controls
+            autoplay
+            playsinline
+            preload="metadata"
+            :src="previewStreamUrl"
+            :poster="previewPosterUrl"
+            @error="handlePreviewError"
+          />
+          <div v-else class="preview-error stack tight">
+            <img :src="previewPosterUrl" :alt="itemTitle(previewItem)" class="preview-fallback-poster" @error="($event.target as HTMLImageElement).style.display = 'none'">
+            <p class="muted">{{ previewStreamError }}</p>
+            <button type="button" @click="openPreview(previewItem)"><RefreshCw />重新预览</button>
+          </div>
+        </div>
+
+        <p v-if="previewItem.caption || previewItem.caption_excerpt" class="preview-caption">
+          {{ previewItem.caption || previewItem.caption_excerpt }}
+        </p>
+
+        <div class="preview-foot row split">
+          <a v-if="itemLink(previewItem)" :href="itemLink(previewItem)" target="_blank" rel="noopener" class="link">打开原消息 #{{ previewItem.msg_id }}</a>
+          <span v-else class="muted msg-id">消息 #{{ previewItem.msg_id }}</span>
+          <div class="row">
+            <button type="button" :class="selectedIds.has(previewItem.id) ? 'primary' : ''" @click="toggleItem(previewItem.id)">
+              <CheckSquare v-if="selectedIds.has(previewItem.id)" /><Square v-else />
+              {{ selectedIds.has(previewItem.id) ? '已加入勾选' : '勾选此视频' }}
+            </button>
+            <button type="button" @click="closePreview">关闭</button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -474,6 +609,68 @@ function itemLink(item: CatalogItemView) {
 .card-check { min-width: 0; display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); }
 .channel-name { max-width: 170px; }
 .thumb-placeholder { position: relative; aspect-ratio: 16 / 9; height: auto; border-radius: var(--radius-sm); background: var(--soft); border: 1px solid var(--edge); overflow: hidden; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.thumb-placeholder.is-previewable { cursor: pointer; }
+.preview-play-pill {
+  position: absolute;
+  left: 8px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 560;
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  backdrop-filter: blur(4px);
+}
+.preview-play-pill svg { width: 11px; height: 11px; fill: currentColor; }
+.thumb-placeholder.is-previewable:hover .preview-play-pill,
+.thumb-placeholder.is-previewable:focus-visible .preview-play-pill { opacity: 1; }
+@media (hover: none) {
+  .preview-play-pill { opacity: 0.9; }
+}
+.preview-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(10, 15, 28, 0.72);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.preview-dialog {
+  width: min(860px, 100%);
+  max-height: 92vh;
+  padding: 16px;
+  gap: 12px;
+  overflow: auto;
+}
+.preview-head { align-items: flex-start; gap: 12px; }
+.preview-title-wrap { min-width: 0; flex: 1; }
+.preview-title { font-size: 15px; line-height: 1.4; word-break: break-all; }
+.preview-close { padding: 6px; min-height: 34px; }
+.preview-player-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #0b1120;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.preview-video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.preview-error { padding: 16px; text-align: center; align-items: center; }
+.preview-fallback-poster { max-height: 220px; border-radius: var(--radius-sm); object-fit: contain; }
+.preview-caption { margin: 0; font-size: 13px; line-height: 1.55; max-height: 120px; overflow: auto; white-space: pre-wrap; color: var(--fg); }
+.preview-foot { flex-wrap: wrap; gap: 10px; padding-top: 6px; border-top: 0.5px solid var(--edge); }
 .catalog-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .thumb-placeholder > svg { width: 30px; height: 30px; opacity: 0.65; }
 .duration-badge { position: absolute; right: 8px; bottom: 6px; background: rgba(0, 0, 0, 0.66); color: #fff; border-radius: 6px; padding: 1px 6px; font-size: 11px; font-weight: 600; }

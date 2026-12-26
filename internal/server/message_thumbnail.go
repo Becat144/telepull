@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/jpeg"
 	"net/http"
+	"os"
 
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
@@ -21,12 +22,17 @@ type thumbnailMedia struct {
 }
 
 func messageThumbnail(raw string) []byte {
+	img, _ := messageThumbnailWithTier(raw)
+	return img
+}
+
+func messageThumbnailWithTier(raw string) ([]byte, bool) {
 	var msg struct {
 		Raw   struct{ Media thumbnailMedia }
 		Media thumbnailMedia
 	}
 	if len(raw) == 0 || len(raw) > 4<<20 || json.Unmarshal([]byte(raw), &msg) != nil {
-		return nil
+		return nil, false
 	}
 	var stripped []byte
 	for _, thumbs := range [][]messageThumb{msg.Raw.Media.Document.Thumbs, msg.Raw.Media.VideoCover.Sizes, msg.Media.Document.Thumbs, msg.Media.VideoCover.Sizes} {
@@ -43,12 +49,15 @@ func messageThumbnail(raw string) []byte {
 			}
 			if cfg, err := jpeg.DecodeConfig(bytes.NewReader(b)); err == nil && cfg.Width <= 2048 && cfg.Height <= 2048 {
 				if _, err = jpeg.Decode(bytes.NewReader(b)); err == nil {
-					return b
+					return b, false
 				}
 			}
 		}
 	}
-	return stripped
+	if len(stripped) > 0 {
+		return stripped, true
+	}
+	return nil, false
 }
 
 // Telegram 精简预览只保留版本、高宽及扫描数据，用相同量化参数生成标准 JPEG 头。
@@ -104,6 +113,15 @@ func (s *Server) catalogThumbnail(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if cachePath := s.catalogThumbCachePath(id); cachePath != "" {
+		if data, err := os.ReadFile(cachePath); err == nil && len(data) > 0 {
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Cache-Control", "private, max-age=86400")
+			w.Header().Set("X-Thumb-Tier", "hd")
+			_, _ = w.Write(data)
+			return
+		}
+	}
 	rows, err := s.db.CatalogItemsByIDs(s.wave2bAccountID(), []int64{id})
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err)
@@ -113,5 +131,24 @@ func (s *Server) catalogThumbnail(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	serveMessageThumbnail(w, rows[0].RawJSON)
+	raw := rows[0].RawJSON
+	img, strippedOnly := messageThumbnailWithTier(raw)
+	if (strippedOnly || len(img) == 0) && s.api != nil && s.api.Mode() == "tdl" {
+		if doc, ok := parseCatalogDoc(raw); ok && doc.BestThumbType != "" {
+			s.ensureTGMedia().enqueueThumb(id, doc, doc.BestThumbType)
+		}
+	}
+	if len(img) == 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	if strippedOnly {
+		w.Header().Set("X-Thumb-Tier", "stripped")
+		w.Header().Set("Cache-Control", "no-store")
+	} else {
+		w.Header().Set("X-Thumb-Tier", "inline")
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+	}
+	_, _ = w.Write(img)
 }
