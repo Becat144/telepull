@@ -242,10 +242,12 @@ flowchart LR
 
 适用于使用内置 `tdl` 的 Linux NAS。开启后，选中订阅的视频直接流式上传至 Google Drive，**不在本地媒体目录保留副本**。
 
-1. 通过 HTTPS（或本机端口转发 `http://localhost:端口/`）访问管理台，进入 **「存储管理 / 下载与归档 → Google Drive 直传」** 复制回调地址。
-2. 在 [Google Cloud 控制台](https://console.cloud.google.com/) 启用 Google Drive API，创建 **Web 应用** OAuth 客户端并填入回调地址。
-3. 在管理台填入 Client ID 与 Client Secret，打开授权链接同意 `drive.file` 权限（将在云端新建「TG 视频下载器」文件夹，密钥加密存库，请求自动走项目代理）。
-4. 返回页面点击 **「刷新连接」**，勾选要直传的订阅并选择缓存模式（默认 256 MB 硬盘滚动缓存，可选 16–256 MB `/dev/shm` 内存缓存），保存即可。
+> 完整图文步骤与常见问题请查看 **[Google Drive（谷歌网盘）添加与配置指南](docs/google-drive-guide.md)**。
+
+1. 进入 **「连接配置 → 网盘直传」**（`/connect/drive`），在 **「添加网盘账号」** 中选择 `Google Drive`。
+2. **使用内置默认凭据（推荐）**：直接点击 **「一键获取登录码」**，无需配置回调地址，内网 HTTP 即可授权；若需使用自有凭据，则在 [Google Cloud 控制台](https://console.cloud.google.com/) 启用 Google Drive API，创建 **电视和受限输入设备** 类型 OAuth 客户端并填入 `Client ID` / `Client Secret`。
+3. 打开授权链接并输入授权码，同意 `https://www.googleapis.com/auth/drive.file` 权限（页面每 3 秒自动刷新连接状态）。
+4. 连接成功后，在 **「已连接网盘账号与订阅分配」** 中勾选需要直传的订阅并点击 **「保存订阅分配」**（默认 256 MB 硬盘滚动缓存，可选 16–256 MB `/dev/shm` 内存缓存）。
 
 <details>
 <summary>⚙️ 点击展开 Google Drive 缓存机制、空间控制与断点恢复说明</summary>
