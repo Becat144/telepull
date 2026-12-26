@@ -617,6 +617,20 @@ func (s *Server) w2cListAssets(w http.ResponseWriter, r *http.Request) {
 		}
 		f.SourceID = id
 	}
+	for key, dest := range map[string]*int64{"created_from": &f.CreatedFrom, "min_size": &f.MinSize, "max_size": &f.MaxSize} {
+		if raw := q.Get(key); raw != "" {
+			value, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || value < 0 {
+				fail(w, 400, errors.New("入库时间或文件大小无效"))
+				return
+			}
+			*dest = value
+		}
+	}
+	if f.MaxSize > 0 && f.MaxSize <= f.MinSize {
+		fail(w, 400, errors.New("文件大小范围无效"))
+		return
+	}
 	f.Limit, f.Offset = pagination(r)
 	if f.Limit > 120 {
 		f.Limit = 120
@@ -955,7 +969,7 @@ func (s *Server) w2cAssetCover(w http.ResponseWriter, r *http.Request) {
 	} else {
 		f, info, err := s.w2cOpenAssetFile(a)
 		if err != nil {
-			fail(w, 404, errors.New("未找到本地视频封面"))
+			s.assetMessageThumbnail(w, a)
 			return
 		}
 		video := f.Name()
@@ -973,7 +987,7 @@ func (s *Server) w2cAssetCover(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.w2cGenerator().Cover(r.Context(), video, cache, at, width); err != nil {
-			fail(w, 404, errors.New("未找到本地视频封面"))
+			s.assetMessageThumbnail(w, a)
 			return
 		}
 		_ = info
@@ -981,13 +995,13 @@ func (s *Server) w2cAssetCover(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		fail(w, 404, errors.New("未找到本地视频封面"))
+		s.assetMessageThumbnail(w, a)
 		return
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		fail(w, 404, errors.New("未找到本地视频封面"))
+		s.assetMessageThumbnail(w, a)
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")

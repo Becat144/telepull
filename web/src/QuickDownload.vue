@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ArrowUpRight, CheckCircle2, CloudDownload, FileUp, Link2, Search } from 'lucide-vue-next'
 import { bytes, duration, notify, post, refresh, run } from './api'
 import { layouts, type QuickLinkEntryResult, type QuickLinkItem, type TaskImportPreviewItem } from './models'
@@ -8,10 +8,18 @@ import Directory from './Directory.vue'
 import { videoStorage } from './videoStorage'
 import { useRouter } from 'vue-router'
 
+const props = withDefaults(
+  defineProps<{
+    initialLinks?: string
+    initialTab?: 'link' | 'import'
+    autoParse?: boolean
+  }>(),
+  { initialLinks: '', initialTab: 'link', autoParse: false },
+)
 const emit = defineEmits<{ close: [] }>()
 const router = useRouter()
 
-const links = ref('')
+const links = ref(props.initialLinks || '')
 const includeGroup = ref(true)
 const targetDir = ref('')
 const mediaMode = ref('')
@@ -20,7 +28,7 @@ const boost = ref(true)
 const busy = ref(false)
 const parsed = ref<QuickLinkItem[]>()
 const results = ref<QuickLinkEntryResult[]>()
-const activeTab = ref<'link' | 'import'>('link')
+const activeTab = ref<'link' | 'import'>(props.initialTab)
 
 // #09 任务文件批量导入（TXT / CSV / JSON）
 const importFormat = ref<'auto' | 'txt' | 'csv' | 'json'>('auto')
@@ -188,9 +196,18 @@ function openShortcutSettings() {
   emit('close')
   void router.push('/settings/security')
 }
+
+onMounted(() => {
+  if (props.initialTab === 'import' && props.initialLinks) {
+    importContent.value = props.initialLinks
+  }
+  if (props.autoParse && props.initialLinks.trim() && props.initialTab === 'link') {
+    void parse()
+  }
+})
 </script>
 <template>
-  <Drawer :title="activeTab === 'link' ? '单链接随手下' : '批量导入任务'" @close="emit('close')">
+  <Drawer :title="activeTab === 'link' ? '新建下载 · 链接解析' : '新建下载 · 批量文件导入'" @close="emit('close')">
     <div class="stack">
       <nav class="tabs import-tabs" aria-label="下载方式">
         <button type="button" :class="{ chosen: activeTab === 'link' }" @click="activeTab = 'link'"><Link2 />粘贴链接</button>

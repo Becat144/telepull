@@ -40,11 +40,13 @@ func (tx *Tx) SaveCatalogDecision(v CatalogDecision) error {
 	return err
 }
 
-// CatalogRow 是目录列表视图：候选附带入库状态与活动任务。
+// CatalogRow 是目录列表视图：候选附带入库状态、活动任务与已归档封面引用。
 type CatalogRow struct {
 	CatalogItem
 	Downloaded  bool   `db:"downloaded" json:"downloaded"`
 	TaskID      int64  `db:"task_id" json:"task_id,omitempty"`
+	AssetID     int64  `db:"asset_id" json:"asset_id,omitempty"`
+	CoverTaskID int64  `db:"cover_task_id" json:"cover_task_id,omitempty"`
 	SourceTitle string `db:"source_title" json:"source_title"`
 }
 
@@ -161,6 +163,10 @@ func (r queries) CatalogPage(f CatalogFilter) ([]CatalogRow, int, int64, error) 
 	items, err := list[CatalogRow](r, `SELECT c.*,`+catalogDownloaded+` AS downloaded,
  COALESCE((SELECT t.id FROM download_tasks t WHERE t.account_id=c.account_id AND t.peer_key=c.peer_key AND t.msg_id=c.msg_id
    AND t.status IN ('pending','downloading','paused','moving') ORDER BY t.id DESC LIMIT 1),0) AS task_id,
+ COALESCE((SELECT a.id FROM assets a WHERE a.account_id=c.account_id AND a.peer_key=c.peer_key AND a.msg_id=c.msg_id
+   AND a.state!='trashed' ORDER BY a.id DESC LIMIT 1),0) AS asset_id,
+ COALESCE((SELECT t.id FROM download_tasks t WHERE t.account_id=c.account_id AND t.peer_key=c.peer_key AND t.msg_id=c.msg_id
+   AND t.status='completed' AND t.final_path!='' ORDER BY t.id DESC LIMIT 1),0) AS cover_task_id,
  COALESCE((SELECT title FROM sources WHERE id=c.source_id),'') AS source_title
  FROM catalog_items c`+where+` ORDER BY c.msg_date DESC, c.id DESC LIMIT ?`, append(args, limit)...)
 	return items, total, upper, err

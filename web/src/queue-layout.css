@@ -7,9 +7,9 @@
 .task-footer .tabular {
   flex: 1 1 200px;
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
 }
 .task-controls { gap: 4px; margin-left: auto }
 .task-assets { margin-top: 4px; gap: 6px }
@@ -52,6 +52,12 @@
 @container queue (max-width: 580px) {
   .toolbar .search { order: 1; flex: 1 0 100%; max-width: none; min-width: 0 }
   .toolbar select { flex: 1 1 0; min-width: 0; max-width: calc(50% - 5px) }
+  .task:not(.group-task):not(.manual-mode) { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 8px; }
+  .task:not(.group-task) .task-body { grid-column: 1/-1; min-width: 0; }
+  .task:not(.group-task):not(.manual-mode):has(> .task-cover) .task-body { display: contents; }
+  .task:not(.group-task) .task-body > * { grid-column: 1/-1; }
+  .task:not(.group-task):not(.manual-mode):has(> .task-cover) .task-heading { grid-column: 3; min-width: 0; }
+  .task-footer .tabular { flex-basis: 100%; }
   .selection:not(.active) { gap: 5px }
   .selection .check-select { flex: none }
   .selection > small { flex: 1; min-width: 140px }

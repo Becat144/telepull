@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vTabMotion } from './tabMotion'
 import type { Component } from 'vue'
 import { useRoute } from 'vue-router'
 
@@ -26,7 +27,7 @@ function isActive(item: PageTabItem) {
 }
 </script>
 <template>
-  <nav class="tabs page-tabs" :aria-label="ariaLabel || '页面分段'">
+  <nav v-tab-motion="route.path" class="tabs page-tabs" :aria-label="ariaLabel || '页面分段'">
     <RouterLink
       v-for="item in items"
       :key="item.to"
@@ -36,6 +37,7 @@ function isActive(item: PageTabItem) {
     >
       <component :is="item.icon" v-if="item.icon" />
       <span>{{ item.label }}</span>
+      <i v-if="isActive(item)" class="tab-line" aria-hidden="true" />
       <span v-if="item.count !== undefined && item.count > 0" class="tab-count">{{ item.count }}</span>
       <i v-if="item.dot" class="tab-dot" :class="item.dot" aria-hidden="true" />
     </RouterLink>

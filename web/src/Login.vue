@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { ArrowRight, Eye, EyeOff, LockKeyhole, ShieldAlert } from 'lucide-vue-next'
 import { appUrl, auth, errorText, openSession, post, repeat, RequestError, transportSecure } from './api'
+import { scene } from './scene'
 
 const setup = computed(() => auth.value?.setup_required && auth.value.setup_allowed)
 const blocked = computed(() => auth.value?.setup_required && !auth.value.setup_allowed)
@@ -73,46 +74,19 @@ async function submit() {
   <main class="login">
     <section class="login-wrap">
       <div class="cover">
-        <div class="brand">
+        <img class="cover-scenic" :src="scene(0, true)" alt="">
+        <div class="brand login-cover-brand">
           <img :src="appUrl('plane.svg')" alt="">
           <div>
-            Telegram 视频下载器
-            <small>{{ platformCopy.subtitle }}</small>
+            TelePull
+            <small>Telegram 视频下载器 · {{ platformCopy.subtitle }}</small>
           </div>
         </div>
-        <svg class="illustration" viewBox="0 0 420 300" aria-hidden="true">
-          <defs>
-            <linearGradient id="nas-top" x1="0" x2="1" y1="0" y2="1">
-              <stop stop-color="#eff6ff" />
-              <stop offset="1" stop-color="#bfdbfe" />
-            </linearGradient>
-            <linearGradient id="nas-left" x1="0" x2="1" y1="0" y2=".9">
-              <stop stop-color="#173459" />
-              <stop offset="1" stop-color="#0f233e" />
-            </linearGradient>
-            <linearGradient id="nas-right" x1="0" x2="1" y1="0" y2="1">
-              <stop stop-color="#1e497c" />
-              <stop offset="1" stop-color="#133158" />
-            </linearGradient>
-          </defs>
-          <g transform="translate(0 10)">
-            <path d="m49 218 167-56 162 54-170 64Z" fill="#040d1a" opacity=".4" />
-            <path d="m49 205 167-56 162 54-170 64Z" fill="none" stroke="#60a5fa" stroke-opacity=".36" stroke-width="1.3" />
-            <path d="M101 130 217 92l104 34-116 41Z" fill="url(#nas-top)" />
-            <path d="M101 130 205 167v79L101 209Z" fill="url(#nas-left)" />
-            <path d="M205 167 321 126v79l-116 41Z" fill="url(#nas-right)" />
-            <g transform="matrix(1 .35 0 1 111 144)">
-              <rect v-for="i in 4" :key="i" :x="(i - 1) * 19" width="15" height="56" rx="4" fill="#0b1b30" stroke="#60a5fa" stroke-opacity=".3" />
-              <path v-for="i in 4" :key="i" :d="'M' + ((i - 1) * 19 + 7) + ' 10v28'" stroke="#234d7e" stroke-width="3.5" stroke-linecap="round" />
-              <circle v-for="i in 4" :key="i" :cx="(i - 1) * 19 + 7" cy="47" r="2.2" fill="#30d158" />
-              <circle cx="79" cy="8" r="4" fill="#38bdf8" />
-            </g>
-            <path d="M62 104C16 52 84 19 126 48s10 75-22 48c-26-23 58-31 92-48" fill="none" stroke="#7dd3fc" stroke-opacity=".75" stroke-width="2" stroke-dasharray="5 7" stroke-linecap="round" />
-            <path d="m170 39 122-51-29 102-39-35-24 16 4-25Z" fill="#0a84ff" />
-            <path d="m200 70 4-25 69-42-49 51Z" fill="#e0f2fe" />
-            <path d="m170 39 122-51-88 57Z" fill="#38bdf8" />
-          </g>
-        </svg>
+        <div class="login-cover-art">
+          <img :src="scene(1)" alt="" class="login-art-card main">
+          <img :src="scene(3)" alt="" class="login-art-card sub-a">
+          <img :src="scene(4)" alt="" class="login-art-card sub-b">
+        </div>
         <div class="cover-copy">
           <h2>私有频道与收藏夹自动归档</h2>
           <p>{{ platformCopy.desc }}</p>
@@ -126,7 +100,7 @@ async function submit() {
       </div>
       <form class="login-form stack" @submit.prevent="submit">
         <div class="mobile-brand brand">
-          <img :src="appUrl('plane.svg')" alt="">Telegram 视频下载器
+          <img :src="appUrl('plane.svg')" alt="">TelePull
         </div>
         <div>
           <span class="eyebrow">{{ platformCopy.eyebrow }}</span>
@@ -181,5 +155,64 @@ async function submit() {
 }
 .notice-lead > svg {
   margin-top: 2px;
+}
+.cover {
+  overflow: hidden;
+  background: linear-gradient(160deg, #142845 0%, #1a3b66 60%, #204b82 100%);
+}
+.cover-scenic {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.55;
+  pointer-events: none;
+}
+.cover > .brand,
+.cover > .cover-copy {
+  position: relative;
+  z-index: 2;
+}
+.login-cover-brand {
+  font-size: 24px;
+  letter-spacing: -0.03em;
+  font-weight: 700;
+}
+.login-cover-brand img {
+  width: 40px;
+  height: 40px;
+}
+.login-cover-art {
+  position: relative;
+  z-index: 2;
+  height: 190px;
+  margin: 6px 0;
+}
+.login-art-card {
+  position: absolute;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 13px;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 16px 36px rgba(4, 16, 36, 0.38);
+}
+.login-art-card.main {
+  width: 74%;
+  left: 4%;
+  top: 8px;
+  z-index: 2;
+}
+.login-art-card.sub-a {
+  width: 46%;
+  right: 2%;
+  top: 62px;
+  z-index: 3;
+}
+.login-art-card.sub-b {
+  width: 42%;
+  left: 12%;
+  bottom: -4px;
+  opacity: 0.92;
 }
 </style>

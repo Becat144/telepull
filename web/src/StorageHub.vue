@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowUpRight, CheckCircle2, CloudUpload, Copy,
   Eraser, FolderInput, HardDrive, Layers, LibraryBig, RefreshCw, Server, SlidersHorizontal, TriangleAlert,
 } from 'lucide-vue-next'
 import { api, bytes, dashboard as d, notify, percent, refresh, repeat, run, when } from './api'
+import { allStorage, loadQuotas, quotas, quotaError, quotaPercentText } from './storage'
 import type { Settings } from './models'
 import DuplicatesPanel from './DuplicatesPanel.vue'
 import StoragePoolsPanel from './StoragePoolsPanel.vue'
@@ -12,18 +14,36 @@ import RetentionTrashPanel from './RetentionTrashPanel.vue'
 import LibraryImportDrawer from './LibraryImportDrawer.vue'
 
 type StorageTab = 'overview' | 'duplicates' | 'pools' | 'retention'
+const route = useRoute()
+const router = useRouter()
+const validStorageTabs: StorageTab[] = ['overview', 'duplicates', 'pools', 'retention']
 const activeTab = ref<StorageTab>('overview')
 const showImportDrawer = ref(false)
-const importReloadKey = ref(0)
 
-/** 云盘配额响应结构（对应 GET /api/drive/quotas） */
-interface DriveQuota {
-  id: string
-  email: string
-  used: number
-  total: number | null
-  failed: boolean
+function applyStorageQuery(qTab: unknown) {
+  if (qTab === 'import') {
+    showImportDrawer.value = true
+    if (activeTab.value !== 'overview') activeTab.value = 'overview'
+    return
+  }
+  if (typeof qTab === 'string' && (validStorageTabs as string[]).includes(qTab)) {
+    activeTab.value = qTab as StorageTab
+  }
 }
+
+watch(
+  () => route.query.tab,
+  val => {
+    applyStorageQuery(val)
+    if (val) {
+      const rest = { ...route.query }
+      delete rest.tab
+      void router.replace({ path: route.path, query: rest })
+    }
+  },
+  { immediate: true },
+)
+const importReloadKey = ref(0)
 
 /** 网盘直传账号元信息（对应 GET /api/drive） */
 interface DriveAccountMeta {
@@ -39,25 +59,12 @@ interface DriveStateMeta {
   accounts?: DriveAccountMeta[]
 }
 
-const quotas = ref<DriveQuota[]>([])
-const quotaError = ref(false)
 const driveAccounts = ref<DriveAccountMeta[]>([])
 const settings = ref<Pick<Settings, 'default_target' | 'min_free_mb'>>()
 const refreshing = ref(false)
 const lastUpdatedAt = ref<number | null>(null)
 
 let controller = new AbortController()
-
-/** 加载云盘账号配额，不影响本地存储与页面主流程 */
-async function loadQuotas(signal?: AbortSignal) {
-  try {
-    quotas.value = await api<DriveQuota[]>('drive/quotas', 'GET', undefined, signal)
-    quotaError.value = false
-  } catch (err) {
-    if ((err as Error)?.name === 'AbortError') return
-    quotaError.value = true
-  }
-}
 
 /** 加载网盘账号元数据与系统下载目录设置（可选增强信息，失败时静默降级） */
 async function loadExtras(signal?: AbortSignal) {
@@ -87,7 +94,7 @@ async function reloadAll(showToast = false) {
   await run(async () => {
     await Promise.all([
       refresh(),
-      loadQuotas(signal),
+      loadQuotas(),
       loadExtras(signal),
     ])
     lastUpdatedAt.value = Math.floor(Date.now() / 1000)
@@ -109,9 +116,6 @@ onUnmounted(() => {
 repeat(() => {
   if (!document.hidden) void reloadAll(false)
 }, 60000)
-
-/** 全部存储卷（来自总览接口 storage 字段） */
-const allStorage = computed(() => d.value?.storage || [])
 
 /** NAS 本地存储卷（cloud === false） */
 const nasVolumes = computed(() => allStorage.value.filter(v => !v.cloud))
@@ -165,12 +169,6 @@ function providerLabel(provider?: string) {
   return '云盘账号'
 }
 
-/** 计算云盘配额百分比文案，极小占比显示 <1% */
-function quotaPercentText(used: number, total: number) {
-  if (total <= 0) return '0%'
-  if (used > 0 && used < total / 100) return '<1%'
-  return Math.min(100, Math.floor((100 * used) / total)) + '%'
-}
 
 /** 复制路径到剪贴板并给出轻提示 */
 async function copyPath(path: string, label = '路径') {
@@ -205,7 +203,7 @@ async function copyPath(path: string, label = '路径') {
         <RouterLink class="button" to="/settings/download">
           <SlidersHorizontal />下载目录设置
         </RouterLink>
-        <RouterLink class="button primary" to="/connect/drive">
+        <RouterLink class="button" to="/connect/drive">
           <CloudUpload />网盘直传管理
         </RouterLink>
       </div>
@@ -213,17 +211,17 @@ async function copyPath(path: string, label = '路径') {
 
     <!-- 存储管理子功能分段切换 -->
     <div class="hub-seg-bar">
-      <div class="nav tabs" role="tablist" aria-label="存储管理功能分段">
-        <button type="button" role="tab" :aria-selected="activeTab === 'overview'" :class="{ chosen: activeTab === 'overview' }" @click="activeTab = 'overview'">
+      <div class="nav tabs" role="group" aria-label="存储管理功能分段">
+        <button type="button" :aria-pressed="activeTab === 'overview'" :class="{ chosen: activeTab === 'overview' }" @click="activeTab = 'overview'">
           <HardDrive />容量与卷概览
         </button>
-        <button type="button" role="tab" :aria-selected="activeTab === 'duplicates'" :class="{ chosen: activeTab === 'duplicates' }" @click="activeTab = 'duplicates'">
+        <button type="button" :aria-pressed="activeTab === 'duplicates'" :class="{ chosen: activeTab === 'duplicates' }" @click="activeTab = 'duplicates'">
           <LibraryBig />去重与重复文件
         </button>
-        <button type="button" role="tab" :aria-selected="activeTab === 'pools'" :class="{ chosen: activeTab === 'pools' }" @click="activeTab = 'pools'">
+        <button type="button" :aria-pressed="activeTab === 'pools'" :class="{ chosen: activeTab === 'pools' }" @click="activeTab = 'pools'">
           <Layers />多存储池
         </button>
-        <button type="button" role="tab" :aria-selected="activeTab === 'retention'" :class="{ chosen: activeTab === 'retention' }" @click="activeTab = 'retention'">
+        <button type="button" :aria-pressed="activeTab === 'retention'" :class="{ chosen: activeTab === 'retention' }" @click="activeTab = 'retention'">
           <Eraser />自动清理与回收站
         </button>
       </div>
@@ -284,10 +282,10 @@ async function copyPath(path: string, label = '路径') {
       </RouterLink>
     </div>
 
-    <!-- 1. NAS 本地存储 -->
+    <!-- 1. NAS 本地与挂载存储 -->
     <section class="panel stack">
       <div class="panel-head">
-        <h2 class="heading-with-icon"><HardDrive />NAS 本地存储</h2>
+        <h2 class="heading-with-icon"><HardDrive />NAS 本地与挂载存储</h2>
         <div class="row gap-8">
           <span v-if="settings?.min_free_mb !== undefined" class="pill">
             安全预留 {{ settings.min_free_mb }} MB
@@ -316,15 +314,16 @@ async function copyPath(path: string, label = '路径') {
         </button>
       </div>
 
-      <div v-if="nasVolumes.length" class="storage-grid">
-        <div v-for="v in nasVolumes" :key="v.path" class="volume stack tight">
+      <div v-if="allStorage.length" class="storage-grid">
+        <div v-for="v in allStorage" :key="v.path" class="volume stack tight">
           <div class="row split flex-nowrap">
             <strong class="row clip" :title="v.path">
-              <Server />
-              <span class="clip">NAS 存储卷</span>
+              <CloudUpload v-if="v.cloud" /><Server v-else />
+              <span class="clip">{{ v.cloud ? '挂载存储' : 'NAS 存储卷' }}</span>
               <span v-if="v.path === activeTargetVolumePath" class="pill info">默认目录所在卷</span>
             </strong>
             <span v-if="v.state === 'error'" class="pill warn">读取失败</span>
+            <span v-else-if="!v.total || v.state === 'unknown'" class="pill">容量未知</span>
             <span v-else class="pill" :class="v.warning ? 'failed' : 'completed'">
               {{ v.warning ? '空间不足 · ' : '' }}{{ percent(v.total - v.free, v.total) }}%
             </span>
@@ -338,6 +337,7 @@ async function copyPath(path: string, label = '路径') {
           </div>
 
           <small v-if="v.state === 'error'" class="warning">暂时无法读取该存储卷容量</small>
+          <small v-else-if="!v.total || v.state === 'unknown'" class="muted">挂载点未提供容量信息</small>
           <template v-else>
             <progress
               :class="{ low: v.warning || percent(v.total - v.free, v.total) >= 90 }"
@@ -435,7 +435,7 @@ async function copyPath(path: string, label = '路径') {
       <div v-else-if="!quotaError" class="empty">
         <CloudUpload />
         <span>暂无 Google Drive 配额信息。</span>
-        <RouterLink class="button primary" to="/connect/drive">前往绑定云盘账号</RouterLink>
+        <RouterLink class="button" to="/connect/drive">前往绑定云盘账号</RouterLink>
       </div>
       <small>Google Drive 配额最多缓存 5 分钟。</small>
       <small v-for="acc in driveAccounts.filter(a => a.provider !== 'google')" :key="acc.id">
@@ -486,6 +486,22 @@ async function copyPath(path: string, label = '路径') {
 }
 
 .hub-seg-bar { overflow-x: auto; }
+@media (max-width: 735px) {
+  .hub-actions, .hub-seg-bar .tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 6px;
+  }
+  .hub-actions > *, .hub-seg-bar .tabs button {
+    min-height: 44px;
+    padding-inline: 4px;
+    font-size: 13px;
+    white-space: normal;
+  }
+  .hub-seg-bar .tabs button svg { display: none; }
+  .kpi-card { flex-wrap: wrap; gap: 6px; }
+}
 
 @keyframes storage-spin {
   from { transform: rotate(0deg); }

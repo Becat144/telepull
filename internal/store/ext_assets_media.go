@@ -79,17 +79,20 @@ func (tx *Tx) SaveAssetMeta(id int64, meta AssetMeta) error {
 
 // AssetPageFilter 描述资产列表筛选条件。
 type AssetPageFilter struct {
-	AccountID int64
-	Query     string
-	Tag       string
-	Favorite  *bool
-	Protected *bool
-	SourceID  int64
-	Kind      string
-	State     string
-	CursorID  int64
-	Limit     int
-	Offset    int
+	CreatedFrom int64
+	MinSize     int64
+	MaxSize     int64
+	AccountID   int64
+	Query       string
+	Tag         string
+	Favorite    *bool
+	Protected   *bool
+	SourceID    int64
+	Kind        string
+	State       string
+	CursorID    int64
+	Limit       int
+	Offset      int
 }
 
 func (r queries) AssetPage(f AssetPageFilter) ([]Asset, int, error) {
@@ -99,6 +102,18 @@ func (r queries) AssetPage(f AssetPageFilter) ([]Asset, int, error) {
 	if f.Query != "" {
 		where += " AND (instr(lower(final_path),lower(?))>0 OR instr(lower(caption),lower(?))>0 OR instr(lower(peer_key),lower(?))>0 OR CAST(msg_id AS TEXT)=? OR instr(lower(" + metaExpr + "),lower(?))>0)"
 		args = append(args, f.Query, f.Query, f.Query, f.Query, f.Query)
+	}
+	if f.CreatedFrom > 0 {
+		where += " AND created_at>=?"
+		args = append(args, f.CreatedFrom)
+	}
+	if f.MinSize > 0 {
+		where += " AND size>=?"
+		args = append(args, f.MinSize)
+	}
+	if f.MaxSize > 0 {
+		where += " AND size<?"
+		args = append(args, f.MaxSize)
 	}
 	if f.Tag != "" {
 		where += " AND (instr(lower(caption),lower(?))>0 OR instr(lower(final_path),lower(?))>0 OR instr(lower(" + metaExpr + "),lower(?))>0)"
@@ -131,16 +146,17 @@ func (r queries) AssetPage(f AssetPageFilter) ([]Asset, int, error) {
 	if f.Limit <= 0 {
 		f.Limit = 24
 	}
-	order := " ORDER BY id DESC"
+	order := " ORDER BY id DESC LIMIT ?"
 	if f.CursorID > 0 {
 		where += " AND id<?"
 		args = append(args, f.CursorID)
-	} else if f.Offset > 0 {
-		args = append(args, f.Offset)
-		order += " OFFSET ?"
 	}
 	args = append(args, f.Limit)
-	items, err := list[Asset](r, "SELECT * FROM assets"+where+order+" LIMIT ?", args...)
+	if f.CursorID == 0 && f.Offset > 0 {
+		order += " OFFSET ?"
+		args = append(args, f.Offset)
+	}
+	items, err := list[Asset](r, "SELECT * FROM assets"+where+order, args...)
 	return items, total, err
 }
 

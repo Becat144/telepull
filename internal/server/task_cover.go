@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -18,7 +19,7 @@ import (
 // maxTaskCoverBytes 限制单个本地封面文件的最大读取体积，避免异常大文件占用内存或带宽。
 const maxTaskCoverBytes = 10 << 20
 
-// taskCover 安全读取并返回任务对应的本地视频封面图片；若无本地封面或校验不通过则返回 404 供前端回退。
+// 优先使用本地封面和视频截帧，无法读取时使用消息内嵌预览。
 func (s *Server) taskCover(w http.ResponseWriter, r *http.Request) {
 	id, ok := queueID(w, r)
 	if !ok {
@@ -34,7 +35,7 @@ func (s *Server) taskCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.Status != "completed" || strings.TrimSpace(a.FinalPath) == "" || drive.IsRemote(a.FinalPath) {
-		fail(w, http.StatusNotFound, errors.New("该任务暂无本地视频封面"))
+		serveMessageThumbnail(w, a.TDLMsgJSON)
 		return
 	}
 	src, err := s.db.Source(a.SourceID)
@@ -48,7 +49,10 @@ func (s *Server) taskCover(w http.ResponseWriter, r *http.Request) {
 
 	f, info, contentType, found := openTaskCoverFile(a, src, s.cfg.AllowedRoots)
 	if !found {
-		fail(w, http.StatusNotFound, errors.New("未找到本地视频封面"))
+		f, info, contentType, found = s.extractAndCacheTaskCover(r, a)
+	}
+	if !found {
+		serveMessageThumbnail(w, a.TDLMsgJSON)
 		return
 	}
 	defer f.Close()
@@ -142,4 +146,43 @@ func openTaskCoverFile(a store.Task, src store.Source, allowedRoots []string) (*
 		return f, info, ct, true
 	}
 	return nil, nil, "", false
+}
+
+// extractAndCacheTaskCover 当任务视频未附带旁路海报图片时，按需从本地视频截帧缓存真实封面。
+func (s *Server) extractAndCacheTaskCover(r *http.Request, a store.Task) (*os.File, os.FileInfo, string, bool) {
+	if s.cfg.PkgVar == "" || len(s.cfg.AllowedRoots) == 0 || !filepath.IsAbs(a.FinalPath) {
+		return nil, nil, "", false
+	}
+	cleanVideo := filepath.Clean(a.FinalPath)
+	realVideo, err := config.ValidateAllowedPath(cleanVideo, s.cfg.AllowedRoots)
+	if err != nil || realVideo != cleanVideo {
+		return nil, nil, "", false
+	}
+	vInfo, err := os.Lstat(realVideo)
+	if err != nil || !vInfo.Mode().IsRegular() || vInfo.Size() <= 0 {
+		return nil, nil, "", false
+	}
+	cache := filepath.Join(s.cfg.PkgVar, "cache", "covers", fmt.Sprintf("task_%d_%d.jpg", a.ID, vInfo.ModTime().Unix()))
+	if cInfo, err := os.Lstat(cache); err != nil || !cInfo.Mode().IsRegular() || cInfo.Size() <= 0 {
+		if err := config.EnsurePrivateDir(filepath.Dir(cache)); err != nil {
+			return nil, nil, "", false
+		}
+		at := 0.0
+		if a.DurationSec > 0 {
+			at = a.DurationSec * 0.1
+		}
+		if err := s.w2cGenerator().Cover(r.Context(), realVideo, cache, at, 320); err != nil {
+			return nil, nil, "", false
+		}
+	}
+	f, err := os.Open(cache)
+	if err != nil {
+		return nil, nil, "", false
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxTaskCoverBytes {
+		_ = f.Close()
+		return nil, nil, "", false
+	}
+	return f, info, "image/jpeg", true
 }

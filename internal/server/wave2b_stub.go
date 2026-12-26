@@ -12,6 +12,7 @@ func (s *Server) registerWave2B(private, queue *http.ServeMux) {
 	queue.HandleFunc("POST /api/ad-policy/preview", s.previewAdPolicy)
 	queue.HandleFunc("POST /api/catalog/sync", s.syncCatalog)
 	queue.HandleFunc("GET /api/catalog/items", s.listCatalogItems)
+	queue.HandleFunc("GET /api/catalog/items/{id}/cover", s.catalogThumbnail)
 	queue.HandleFunc("GET /api/catalog/search", s.searchCatalog)
 	queue.HandleFunc("DELETE /api/catalog/cache", s.clearCatalogCache)
 	queue.HandleFunc("GET /api/skips", s.listSkips)

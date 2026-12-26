@@ -708,6 +708,8 @@ export interface CatalogItemView {
   expires_at?: number
   downloaded?: boolean
   task_id?: number
+  asset_id?: number
+  cover_task_id?: number
   decision?: string
   reason?: string
   tags?: string[]

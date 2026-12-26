@@ -30,7 +30,7 @@ const applyReceipt = ref<{ applied: number; failed: number; items?: Record<strin
 const rollbackSourceId = ref(0)
 const rollingBack = ref(false)
 
-const currentRouting = computed<RoutingConfig>(() => props.routing ? structuredClone(props.routing) : defaultRoutingConfig(true))
+const currentRouting = computed<RoutingConfig>(() => props.routing ?? defaultRoutingConfig(true))
 const sourceMap = computed(() => Object.fromEntries(sources.value.map(s => [s.id, s])) as Record<number, Source>)
 
 onMounted(() => {
@@ -56,7 +56,7 @@ async function loadSources() {
 
 function payloadBody() {
   return {
-    filter_rules: structuredClone(props.filterRules || {}),
+    filter_rules: props.filterRules || {},
     routing: currentRouting.value,
     priority: priorityInput.value || 0,
   }

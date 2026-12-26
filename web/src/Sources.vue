@@ -159,7 +159,7 @@ function edit(item: Dialog | Source) {
   const source = 'id' in item ? item : undefined
   id.value = source?.id || 0
   poster.value = undefined
-  const baseRouting = source?.routing ? structuredClone(source.routing) : defaultRoutingConfig(false)
+  const baseRouting = source?.routing ? JSON.parse(JSON.stringify(source.routing)) as RoutingConfig : defaultRoutingConfig(false)
   if (!baseRouting.saved_context_tag) {
     baseRouting.saved_context_tag = { enabled: false, ttl_minutes: 10, reset_tags: ['结束', '重置', 'clear'] }
   }
@@ -512,7 +512,7 @@ defineExpose({ add, reload, getPeerKeys })
       <div class="toolbar">
         <label class="search">
           <Search />
-          <input v-model.trim="search" aria-label="搜索订阅" placeholder="搜索订阅名称、用户名或对话 ID">
+          <input v-model.trim="search" aria-label="搜索订阅" placeholder="搜索订阅、用户名或 ID">
         </label>
       <button type="button" title="重新加载订阅健康状态" @click="loadHealth"><HeartPulse />健康状态</button>
         <span class="pill push">共 {{ list.length }} 个订阅源</span>
@@ -526,7 +526,7 @@ defineExpose({ add, reload, getPeerKeys })
         <div class="grow">
           <div class="row gap-8">
             <strong>{{ s.title }}</strong>
-            <span class="pill">{{ layouts[s.media_mode] }}</span>
+            <span v-if="layouts[s.media_mode]" class="pill">{{ layouts[s.media_mode] }}</span>
             <span v-if="s.routing?.tag_ingest_mode === 'whitelist_only'" class="pill vip">
               <Hash />仅下命中 #标签
             </span>
@@ -537,13 +537,13 @@ defineExpose({ add, reload, getPeerKeys })
               遥控标签 #{{ s.context_tag.tags.join(' #') }}
             </span>
             <span v-if="!s.enabled" class="pill failed">已禁用</span>
-          <span v-if="sourceHealth(s)" class="pill health-pill" :class="healthClasses[sourceHealth(s)!.state]" :title="sourceHealth(s)?.reason || ''" @click="checkHealth(s)">
-            {{ healthLabels[sourceHealth(s)!.state] || sourceHealth(s)!.state }}
-          </span>
+            <button v-if="sourceHealth(s)" type="button" class="pill health-pill" :aria-label="'检查订阅健康状态：' + s.title" :class="healthClasses[sourceHealth(s)!.state]" :title="sourceHealth(s)?.reason || ''" @click="checkHealth(s)">
+              {{ healthLabels[sourceHealth(s)!.state] || sourceHealth(s)!.state }}
+            </button>
           </div>
           <small class="path-line">{{ s.peer_key }} · {{ s.target_dir }}</small>
           <small>
-            每 {{ s.poll_interval_sec / 60 }} 分钟检查 ·
+            <template v-if="s.poll_interval_sec > 0">每 {{ s.poll_interval_sec / 60 }} 分钟检查 · </template>
             {{ s.last_polled_at ? '上次 ' + when(s.last_polled_at) + (s.enabled && s.auto_watch ? ' · 实际延迟 ' + duration(s.actual_poll_lag_sec) : '') : '等待首次检查' }}
           </small>
         <small v-if="sourceHealth(s) && (sourceHealth(s)!.state !== 'healthy' || sourceHealth(s)!.reason)" class="health-detail" :class="{ danger: sourceHealth(s)!.state === 'dead' }">

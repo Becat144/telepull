@@ -1,10 +1,21 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { CheckSquare, Download, Eraser, Film, RefreshCw, Search, Square, SquarePlay, Tags } from 'lucide-vue-next'
-import { api, bytes, dashboard, del, duration, notify, post, query, run, when } from './api'
+import { CheckSquare, Download, Eraser, RefreshCw, Search, Square, SquarePlay, Tags } from 'lucide-vue-next'
+import { api, appUrl, bytes, dashboard, del, duration, notify, post, query, run, when } from './api'
 import { ask } from './confirm'
 import type { CatalogItemView } from './models'
 import SelectionPlanDrawer from './SelectionPlanDrawer.vue'
+import TaskCover from './TaskCover.vue'
+import { useRoute } from 'vue-router'
+
+const route = useRoute()
+const failedPreviews = ref(new Set<number>())
+const failedAssetCovers = ref<Set<number>>(new Set())
+function onAssetCoverError(assetId: number) {
+  const next = new Set(failedAssetCovers.value)
+  next.add(assetId)
+  failedAssetCovers.value = next
+}
 
 const items = ref<CatalogItemView[]>([])
 const nextCursor = ref('')
@@ -18,7 +29,7 @@ const loading = ref(false)
 const busy = ref(false)
 const clearing = ref(false)
 
-const searchInput = ref('')
+const searchInput = ref(typeof route.query.q === 'string' ? route.query.q : '')
 const activeQuery = ref('')
 const selectedSources = ref<number[]>([])
 const tagFilter = ref('')
@@ -276,7 +287,7 @@ function itemLink(item: CatalogItemView) {
       <div class="catalog-main-bar row">
         <label class="search catalog-search">
           <Search />
-          <input v-model="searchInput" aria-label="联合搜索频道资源" placeholder="搜索文件名、文案、#标签 或 「精确短语」…">
+          <input v-model="searchInput" aria-label="联合搜索频道资源" placeholder="搜索文件名、文案或标签">
         </label>
         <button type="button" class="primary" :disabled="busy || !sources.length" @click="syncCatalog">
           <RefreshCw />{{ busy ? '同步中…' : '同步频道索引' }}
@@ -284,7 +295,7 @@ function itemLink(item: CatalogItemView) {
         <button type="button" :disabled="clearing || busy" @click="clearCache">
           <Eraser />{{ clearing ? '清空中…' : '清空候选缓存' }}
         </button>
-        <button type="button" class="plain" @click="showFilters = !showFilters">{{ showFilters ? '收起筛选' : '更多筛选' }}</button>
+        <button type="button" class="plain" :aria-expanded="showFilters" @click="showFilters = !showFilters">{{ showFilters ? '收起筛选' : '更多筛选' }}</button>
       </div>
 
       <div class="coverage-row row split">
@@ -299,12 +310,12 @@ function itemLink(item: CatalogItemView) {
       </div>
 
       <div v-if="sources.length" class="source-pills row">
-        <button type="button" class="source-pill" :class="{ active: selectedSources.length === 0 }" @click="selectedSources = []">全部订阅</button>
+        <button type="button" class="source-pill" :aria-pressed="!selectedSources.length" :class="{ active: selectedSources.length === 0 }" @click="selectedSources = []">全部订阅</button>
         <button
           v-for="src in sources"
           :key="src.id"
           type="button"
-          class="source-pill"
+          class="source-pill" :aria-pressed="selectedSources.includes(src.id)"
           :class="{ active: selectedSources.includes(src.id) }"
           @click="toggleSource(src.id)"
         >{{ src.title }}</button>
@@ -312,7 +323,7 @@ function itemLink(item: CatalogItemView) {
 
       <div class="quick-filters row">
         <div class="row status-tabs">
-          <button v-for="tab in ([['all', '全部状态'], ['undownloaded', '仅未下载'], ['downloaded', '已下载']] as const)" :key="tab[0]" type="button" :class="{ primary: statusFilter === tab[0] }" @click="statusFilter = tab[0]">{{ tab[1] }}</button>
+          <button v-for="tab in ([['all', '全部状态'], ['undownloaded', '仅未下载'], ['downloaded', '已下载']] as const)" :key="tab[0]" type="button" :aria-pressed="statusFilter === tab[0]" :class="{ primary: statusFilter === tab[0] }" @click="statusFilter = tab[0]">{{ tab[1] }}</button>
         </div>
         <label class="mini-filter">标签
           <input v-model.trim="tagFilter" placeholder="#标签（可选）">
@@ -346,7 +357,7 @@ function itemLink(item: CatalogItemView) {
     <div v-if="items.length" class="catalog-grid">
       <article v-for="item in items" :key="item.id" class="catalog-card panel" :class="{ picked: selectedIds.has(item.id) }">
         <div class="card-top row split">
-          <label class="check card-check">
+          <label class="check check-select card-check">
             <input type="checkbox" :checked="selectedIds.has(item.id)" :aria-label="'选择 ' + itemTitle(item)" @change="toggleItem(item.id)">
             <span class="channel-name clip">{{ item.source_title || '来源 #' + item.source_id }}</span>
           </label>
@@ -355,9 +366,32 @@ function itemLink(item: CatalogItemView) {
           <span v-else class="pill">未下载</span>
         </div>
         <div class="thumb-placeholder">
-          <Film v-if="!item.downloaded" />
-          <SquarePlay v-else />
-          <span class="duration-badge">{{ duration(itemDuration(item)) }}</span>
+          <template v-if="item.asset_id && !failedAssetCovers.has(item.asset_id)">
+            <img
+              class="catalog-art"
+              :src="appUrl('api/assets/' + item.asset_id + '/cover?size=medium')"
+              :alt="itemTitle(item)"
+              loading="lazy"
+              decoding="async"
+              @error="onAssetCoverError(item.asset_id)"
+            >
+            <span v-if="itemDuration(item) > 0" class="duration-badge">{{ duration(itemDuration(item)) }}</span>
+          </template>
+          <TaskCover
+            v-else-if="item.cover_task_id"
+            :task-id="item.cover_task_id"
+            status="completed"
+            final-path="catalog"
+            :duration-sec="itemDuration(item)"
+            :title="itemTitle(item)"
+            tile
+          />
+          <template v-else>
+            <img v-if="!failedPreviews.has(item.id)" class="catalog-art" loading="lazy" alt=""
+              :src="appUrl('api/catalog/items/' + item.id + '/cover')" @error="failedPreviews.add(item.id)">
+            <span v-else class="no-cover-label">无图片</span>
+            <span v-if="itemDuration(item) > 0" class="duration-badge">{{ duration(itemDuration(item)) }}</span>
+          </template>
         </div>
         <div class="card-body stack tight">
           <strong class="item-name" :title="itemTitle(item)">{{ itemTitle(item) }}</strong>
@@ -374,16 +408,19 @@ function itemLink(item: CatalogItemView) {
         <div class="card-foot row split">
           <a v-if="itemLink(item)" :href="itemLink(item)" target="_blank" rel="noopener" class="link">原消息 #{{ item.msg_id }}</a>
           <span v-else class="muted msg-id">消息 #{{ item.msg_id }}</span>
-          <button type="button" class="plain card-toggle" :class="{ chosen: selectedIds.has(item.id) }" @click="toggleItem(item.id)">
+          <button type="button" class="plain card-toggle" :aria-pressed="selectedIds.has(item.id)" :class="{ chosen: selectedIds.has(item.id) }" @click="toggleItem(item.id)">
             <CheckSquare v-if="selectedIds.has(item.id)" /> <Square v-else />{{ selectedIds.has(item.id) ? '已选' : '选择' }}
           </button>
         </div>
       </article>
     </div>
 
-    <section v-if="!items.length" class="panel empty">
+    <div v-if="loading && !items.length" class="catalog-grid" role="status" aria-label="正在读取频道资源">
+      <div v-for="n in 6" :key="n" class="skeleton catalog-loading" />
+    </div>
+    <section v-else-if="!items.length" class="panel empty">
       <SquarePlay />
-      <strong>{{ loading ? '正在读取频道资源索引…' : '暂无匹配的候选资源' }}</strong>
+      <strong>暂无匹配的候选资源</strong>
       <small>{{ indexedSources ? '可调整搜索词或筛选条件，或点击「同步频道索引」拉取最新历史消息。' : '点击「同步频道索引」为已订阅频道建立本地资源索引（不会自动下载视频）。' }}</small>
       <button type="button" class="primary" :disabled="busy || !sources.length" @click="syncCatalog"><RefreshCw />同步频道索引</button>
     </section>
@@ -405,8 +442,8 @@ function itemLink(item: CatalogItemView) {
 .coverage-row { flex-wrap: wrap; gap: 8px; }
 .coverage-info { flex-wrap: wrap; gap: 8px; }
 .small-text { font-size: 12px; }
-.inline-number { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
-.inline-number input { width: 74px; min-height: 30px; padding: 3px 8px; }
+.inline-number { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; font-size: 12.5px; white-space: nowrap; }
+.inline-number input { width: 74px !important; min-height: 32px; height: 32px; padding: 3px 8px; text-align: center; }
 .source-pills { flex-wrap: wrap; gap: 6px; }
 .source-pill {
   font-size: 12.5px;
@@ -422,11 +459,11 @@ function itemLink(item: CatalogItemView) {
   color: var(--blue);
   font-weight: 560;
 }
-.quick-filters { flex-wrap: wrap; gap: 10px; justify-content: space-between; }
-.status-tabs { gap: 5px; }
-.status-tabs button { min-height: 32px; padding: 4px 11px; font-size: 12.5px; }
-.mini-filter { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
-.mini-filter input { width: 150px; min-height: 32px; padding: 4px 9px; }
+.quick-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
+.status-tabs { gap: 6px; align-items: center; }
+.status-tabs button { min-height: 34px; height: 34px; padding: 4px 12px; font-size: 12.5px; }
+.mini-filter { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; font-size: 12.5px; white-space: nowrap; }
+.mini-filter input { width: 168px !important; min-height: 34px; height: 34px; padding: 4px 10px; }
 .filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; align-items: end; padding-top: 8px; border-top: 0.5px solid var(--edge); }
 .filter-reset { align-self: end; }
 .panel-like { padding: 8px 14px; border-radius: var(--radius-md); background: var(--panel); border: 0.5px solid var(--edge); flex-wrap: wrap; }
@@ -436,8 +473,9 @@ function itemLink(item: CatalogItemView) {
 .catalog-card.picked { border-color: var(--solid); box-shadow: 0 0 0 3px var(--ring); }
 .card-check { min-width: 0; display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); }
 .channel-name { max-width: 170px; }
-.thumb-placeholder { position: relative; height: 96px; border-radius: var(--radius-sm); background: linear-gradient(135deg, var(--soft), var(--subtle)); display: flex; align-items: center; justify-content: center; color: var(--muted); }
-.thumb-placeholder > svg { width: 32px; height: 32px; opacity: 0.65; }
+.thumb-placeholder { position: relative; aspect-ratio: 16 / 9; height: auto; border-radius: var(--radius-sm); background: var(--soft); border: 1px solid var(--edge); overflow: hidden; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.catalog-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.thumb-placeholder > svg { width: 30px; height: 30px; opacity: 0.65; }
 .duration-badge { position: absolute; right: 8px; bottom: 6px; background: rgba(0, 0, 0, 0.66); color: #fff; border-radius: 6px; padding: 1px 6px; font-size: 11px; font-weight: 600; }
 .card-body { gap: 6px; }
 .item-name { font-size: 13.5px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
@@ -453,9 +491,25 @@ function itemLink(item: CatalogItemView) {
 @media (max-width: 680px) {
   .catalog-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .catalog-card { padding: 9px; gap: 7px; }
-  .thumb-placeholder { height: 72px; }
+  .thumb-placeholder { aspect-ratio: 16 / 9; height: auto; }
   .channel-name { max-width: 100px; font-size: 11px; }
   .item-name { font-size: 12.5px; }
   .caption { display: none; }
+  .catalog-main-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .catalog-main-bar .search, .catalog-main-bar .plain { grid-column: 1/-1; }
+  .catalog-main-bar button, .status-tabs button, .source-pill, .selection-bar button, .card-toggle { min-height: 44px; padding-inline: 5px; }
+  .source-pills { flex-wrap: nowrap; overflow-x: auto; }
+  .source-pill { flex: none; max-width: 90%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-inline: 12px; }
+  .status-tabs { width: 100%; }
+  .status-tabs button { flex: 1; }
+  .mini-filter, .mini-filter input { flex: 1; min-width: 0; }
+  .card-top, .card-foot { flex-wrap: wrap; }
+  .card-check { min-width: 0; max-width: 100%; }
+  .tag-pill { max-width: 100%; overflow-wrap: anywhere; }
 }
+@media (max-width: 420px) {
+  .catalog-grid { grid-template-columns: minmax(0, 1fr); }
+  .item-name { font-size: 14px; }
+}
+.catalog-loading { aspect-ratio: 4 / 3; }
 </style>

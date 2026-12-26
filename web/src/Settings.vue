@@ -219,6 +219,7 @@ async function logout(all: boolean) {
               :key="p.id"
               type="button"
               class="preset-card"
+              :aria-pressed="values.limit === p.limit && values.threads === p.threads"
               :class="{ chosen: values.limit === p.limit && values.threads === p.threads }"
               @click="selectPreset(p.limit, p.threads)"
             >

@@ -32,6 +32,24 @@ export async function refreshProfiles() {
 export const auth = ref<Auth>()
 export const transportSecure = computed(() => Boolean(auth.value?.transport_secure) || location.protocol === 'https:')
 export const dashboard = ref<Dashboard>()
+export const primaryNasVolume = computed(() => {
+  const d = dashboard.value
+  if (!d) return undefined
+  const local = (d.storage || []).filter(v => !v.cloud)
+  const target = d.onboarding?.target_dir || ''
+  if (local.length) {
+    if (target) {
+      const matched = local
+        .filter(v => target === v.path || target.startsWith(v.path + '/'))
+        .sort((a, b) => b.path.length - a.path.length)[0]
+      if (matched) return matched
+    }
+    return local[0]
+  }
+  const fallback = d.volumes?.[0]
+  return fallback ? { ...fallback, cloud: false, state: '' as const } : undefined
+})
+
 export const connected = ref(false)
 export const speed = ref(0)
 export const samples = ref<number[]>([])

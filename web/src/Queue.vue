@@ -633,6 +633,7 @@ const orderModes: { value: QueueOrderMode; label: string; hint: string }[] = [
   { value: 'msg_oldest', label: '消息最旧', hint: '优先补齐历史较早的消息' },
   { value: 'manual', label: '手动排序', hint: '拖动待下载任务或使用上移/下移按钮调整顺序' },
 ]
+const toolsOpen = ref(false)
 const orderConfig = ref<QueueOrderConfig>({ mode: 'fifo', revision: 0, starvation_guard: true })
 const manualList = ref<Task[]>([])
 const draggingId = ref<number>()
@@ -1126,7 +1127,7 @@ repeat(() => {
         <div class="filter-bar-actions">
           <label class="search queue-search">
             <Search />
-            <input v-model.trim="keyword" placeholder="搜索文件名、#标签或消息号">
+            <input v-model.trim="keyword" aria-label="搜索任务" placeholder="搜索文件名、#标签或消息号">
           </label>
           <select v-model="source" aria-label="订阅源">
             <option value="">全部来源</option>
@@ -1136,7 +1137,10 @@ repeat(() => {
       </div>
 
       <!-- #03 #04 #06 #09 #10 排序、分组、完成后动作与导出工具栏 -->
-      <div class="queue-tools row flex-wrap gap-8">
+      <button class="tools-toggle plain" type="button" :aria-expanded="toolsOpen" @click="toolsOpen = !toolsOpen">
+        <Layers />排序、分组与更多操作 <ChevronDown />
+      </button>
+      <div class="queue-tools row flex-wrap gap-8" :class="{ expanded: toolsOpen }">
         <label class="tool-select" title="队列下载顺序">
           <span class="tool-label">排序</span>
           <select :value="orderConfig.mode" aria-label="任务排序方式" @change="changeOrderMode">
@@ -1217,7 +1221,7 @@ repeat(() => {
         <template v-if="embedded">
           <label class="search push">
             <Search />
-            <input v-model.trim="keyword" placeholder="搜索文件名、#标签或消息号">
+            <input v-model.trim="keyword" aria-label="搜索任务" placeholder="搜索文件名、#标签或消息号">
           </label>
           <select v-model="source" aria-label="订阅源">
             <option value="">全部来源</option>
@@ -1377,7 +1381,7 @@ repeat(() => {
             <template v-if="t.matched_rule_name"> · 命中规则「{{ t.matched_rule_name }}」</template>
           </small>
 
-          <progress v-if="['downloading', 'moving', 'paused'].includes(t.status)" :value="percent(t.downloaded_bytes, t.file_size)" max="100" />
+          <progress aria-label="任务进度" v-if="['downloading', 'moving', 'paused'].includes(t.status)" :value="percent(t.downloaded_bytes, t.file_size)" max="100" />
 
           <div class="row split task-footer">
             <small class="tabular" :title="taskProgressText(t)">{{ taskProgressText(t) }}</small>
@@ -1555,16 +1559,19 @@ repeat(() => {
             </RouterLink>
           </div>
           <details v-if="t.error_code || t.error_msg" class="danger task-error">
-            <summary>错误详情 · 已自动重试 {{ t.retry_count }} 次</summary>
+            <summary>{{ t.error_msg || t.error_code }} · 已重试 {{ t.retry_count || 0 }} 次</summary>
             <p class="mono">{{ t.error_code }} {{ t.error_msg }}</p>
           </details>
         </div>
       </article>
 
       <div v-if="groupBy === 'none' && !(canManualReorder ? manualList.length : tasks.length)" class="empty">
-        <CloudDownload />
-        <span>{{ loading || manualLoading ? '正在读取队列…' : (scope === 'active' ? '当前没有正在运行或等待的任务' : '暂无已完成或已取消的历史记录') }}</span>
-        <RouterLink v-if="scope === 'active'" class="button primary" to="/sources/scans">扫描历史消息</RouterLink>
+        <div v-if="loading || manualLoading" class="skeleton queue-loading" role="status" aria-label="正在读取队列" />
+        <template v-else>
+          <CloudDownload />
+          <span>{{ scope === 'active' ? '当前没有正在运行或等待的任务' : '暂无已完成或已取消的历史记录' }}</span>
+          <RouterLink v-if="scope === 'active'" class="button primary" to="/sources/scans">扫描历史消息</RouterLink>
+        </template>
       </div>
       <Pager v-if="groupBy === 'none' && !canManualReorder" :page :pages :total @change="load" />
     </section>
@@ -1712,6 +1719,19 @@ repeat(() => {
   padding: 4px 10px;
   font-size: 12.5px;
 }
+.tools-toggle { display: none }
+@container queue (max-width: 580px) {
+  .tools-toggle { display: flex; min-height: 44px; width: 100%; color: var(--blue); justify-content: flex-start; padding: 0; }
+  .tools-toggle svg:last-child { margin-left: auto; }
+  .queue-tools:not(.expanded) { display: none }
+  .queue-tools .tool-select, .queue-tools .dropdown { width: 100% }
+  .queue-tools .tool-select select { min-height: 44px; flex: 1; }
+  .queue-tools .popup { width: 100%; min-width: 0; }
+  .queue-tools .dropdown > button, .toolbar select, .toolbar .search, .toolbar .search input { min-height: 44px; }
+  .queue-tools .dropdown > button { width: 100%; }
+}
+.queue-loading { width: 100%; height: 96px; }
+.task-error summary { overflow-wrap: anywhere; }
 .eta-bar {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   background: var(--pale); border: 0.5px solid color-mix(in srgb, var(--solid) 22%, transparent);
@@ -1725,13 +1745,22 @@ repeat(() => {
 .recovery-bar > svg { width: 20px; height: 20px; flex: none }
 .recovery-detail { margin-left: 8px; font-size: 12.5px; font-weight: 400 }
 .small-btn { min-height: 28px; padding: 3px 10px; font-size: 12px }
-.queue-tools { padding: 6px 0 10px; border-bottom: 0.5px solid var(--edge); margin-bottom: 6px }
-.tool-select {
-  display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px;
+.queue-tools {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+  padding: 2px 0 12px; border-bottom: 1px solid var(--edge); margin-bottom: 10px;
 }
-.tool-select select { min-height: 30px; padding: 4px 8px; font-size: 12.5px; width: auto; min-width: 0 }
-.tool-label { color: var(--muted) }
-.tool-icon { width: 14px; height: 14px; color: var(--muted) }
+.tool-select {
+  display: inline-flex; flex-direction: row; align-items: center; gap: 7px;
+  font-size: 13px; color: var(--muted); white-space: nowrap;
+}
+.tool-select select,
+.queue-tools > .dropdown > button {
+  height: 34px; min-height: 34px; font-size: 13px;
+}
+.tool-select select { padding: 0 28px 0 10px; width: auto !important; min-width: 0 }
+.queue-tools > .dropdown > button { padding: 0 12px }
+.tool-label { color: var(--muted); line-height: 1 }
+.tool-icon { width: 15px; height: 15px; color: var(--muted); flex: none }
 .guard-hint { font-size: 11.5px }
 .rule-count { font-size: 11px; opacity: 0.85 }
 .completion-popover { min-width: 260px; padding: 12px 14px; z-index: 40; right: auto; left: 0 }

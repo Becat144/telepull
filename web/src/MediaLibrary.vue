@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   CheckSquare, ChevronDown, ChevronRight, Film, Grid2X2, Heart, LayoutGrid, List,
   Play, RefreshCw, Search, Shield, ShieldCheck, Square, Star, Wrench, X,
@@ -11,6 +11,16 @@ import type {
 } from './models'
 import Pager from './Pager.vue'
 import AssetDetailDrawer from './AssetDetailDrawer.vue'
+
+function mmss(sec = 0) {
+  const s = Math.floor(sec || 0)
+  if (s <= 0) return ''
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const r = s % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`
+}
 
 type LayoutMode = 'grid' | 'compact' | 'list'
 const layoutKey = 'tg_media_library_layout_' + profileId
@@ -36,31 +46,58 @@ const keyword = ref('')
 const debouncedKeyword = ref('')
 const sourceId = ref('')
 const kind = ref('all')
+const filtersOpen = ref(false)
+const days = ref(0)
+const sizeRange = ref('')
+const tag = ref('')
+const debouncedTag = ref('')
+const filtersActive = computed(() => Boolean(keyword.value || sourceId.value || kind.value !== 'all' || days.value || sizeRange.value || tag.value))
+function resetFilters() {
+  keyword.value = debouncedKeyword.value = tag.value = debouncedTag.value = sourceId.value = sizeRange.value = ''
+  days.value = 0
+  kind.value = 'all'
+}
+let latestRequest = 0
 const sources = ref<{ id: number; title: string }[]>([])
 
 const selected = ref<number[]>([])
+const selecting = ref(false)
+function toggleSelectionMode() {
+  selecting.value = !selecting.value
+  if (!selecting.value) selected.value = []
+}
 const openAssetId = ref<number>()
 const openAssetInitial = ref<Partial<AssetCardView>>()
 const failedCovers = ref<Set<number>>(new Set())
+const loadedCovers = ref<Set<number>>(new Set())
+function onCoverLoad(id: number) {
+  const next = new Set(loadedCovers.value)
+  next.add(id)
+  loadedCovers.value = next
+}
 const favoriteIds = ref<Set<number>>(new Set())
 const protectedIds = ref<Set<number>>(new Set())
 
 function coverSrc(a: AssetCardView) {
-  return appUrl('api/assets/' + a.id + '/cover?size=small')
+  return appUrl('api/assets/' + a.id + '/cover?size=medium')
 }
 function onCoverError(id: number) {
   const s = new Set(failedCovers.value)
   s.add(id)
   failedCovers.value = s
+  const l = new Set(loadedCovers.value)
+  l.delete(id)
+  loadedCovers.value = l
 }
 function hasFav(a: AssetCardView) {
-  return favoriteIds.value.has(a.id) || (!favoriteIds.value.size ? Boolean(a.favorite) : Boolean(a.favorite) || favoriteIds.value.has(a.id))
+  return favoriteIds.value.has(a.id) || Boolean(a.favorite)
 }
 function isProtected(a: AssetCardView) {
   return protectedIds.value.has(a.id) || Boolean(a.protected)
 }
 
 async function loadAssets(targetPage = page.value, useCursor = false) {
+  const request = ++latestRequest
   loading.value = true
   try {
     const params: Record<string, string | number> = {
@@ -68,21 +105,27 @@ async function loadAssets(targetPage = page.value, useCursor = false) {
       q: debouncedKeyword.value,
       source_id: sourceId.value || 0,
       kind: kind.value,
+      tag: debouncedTag.value,
+      created_from: days.value ? Math.floor(Date.now() / 1000) - days.value * 86400 : '',
+      min_size: sizeRange.value === 'large' ? 1024 ** 3 : sizeRange.value === 'medium' ? 100 * 1024 ** 2 : '',
+      max_size: sizeRange.value === 'small' ? 100 * 1024 ** 2 : sizeRange.value === 'medium' ? 1024 ** 3 : '',
       page: targetPage,
       page_size: pageSize,
     }
     if (useCursor && cursor.value) params.cursor = cursor.value
     const res = await api<{ items?: AssetCardView[]; total?: number; next_cursor?: string }>('assets' + query(params))
+    if (request !== latestRequest) return
     items.value = res.items || []
     total.value = res.total ?? items.value.length
     nextCursor.value = res.next_cursor || ''
     page.value = targetPage
     selected.value = selected.value.filter(id => items.value.some(a => a.id === id))
+    loadedCovers.value = new Set([...loadedCovers.value].filter(id => items.value.some(a => a.id === id)))
     failedCovers.value = new Set()
   } catch (e) {
-    notify(errorText(e), true)
+    if (request === latestRequest) notify(errorText(e), true)
   } finally {
-    loading.value = false
+    if (request === latestRequest) loading.value = false
   }
 }
 
@@ -130,11 +173,12 @@ async function batchFlag(field: 'favorite' | 'protected', value: boolean) {
 }
 
 let kwTimer: number | undefined
-watch(keyword, v => {
+watch([keyword, tag], ([v, t]) => {
   window.clearTimeout(kwTimer)
-  kwTimer = window.setTimeout(() => { debouncedKeyword.value = v }, 280)
+  kwTimer = window.setTimeout(() => { debouncedKeyword.value = v; debouncedTag.value = t.trim() }, 250)
 })
-watch([debouncedKeyword, sourceId, kind], () => { cursor.value = ''; void loadAssets(1) })
+onUnmounted(() => window.clearTimeout(kwTimer))
+watch([debouncedKeyword, debouncedTag, sourceId, kind, days, sizeRange], () => { cursor.value = ''; void loadAssets(1) })
 
 // #44 定期文件完整性检查
 const healthPanelOpen = ref(false)
@@ -299,13 +343,13 @@ void AssetCheckStateRef
       <div class="row split flex-wrap gap-8">
         <div class="row gap-8 flex-wrap">
           <nav class="tabs" aria-label="媒体库布局">
-            <button type="button" :class="{ chosen: layout === 'grid' }" title="海报墙" @click="layout = 'grid'">
+            <button type="button" :aria-pressed="layout === 'grid'" :class="{ chosen: layout === 'grid' }" title="海报墙" @click="layout = 'grid'">
               <LayoutGrid />海报墙
             </button>
-            <button type="button" :class="{ chosen: layout === 'compact' }" title="紧凑网格" @click="layout = 'compact'">
+            <button type="button" :aria-pressed="layout === 'compact'" :class="{ chosen: layout === 'compact' }" title="紧凑网格" @click="layout = 'compact'">
               <Grid2X2 />紧凑网格
             </button>
-            <button type="button" :class="{ chosen: layout === 'list' }" title="列表" @click="layout = 'list'">
+            <button type="button" :aria-pressed="layout === 'list'" :class="{ chosen: layout === 'list' }" title="列表" @click="layout = 'list'">
               <List />列表
             </button>
           </nav>
@@ -324,18 +368,36 @@ void AssetCheckStateRef
       <div class="row gap-8 flex-wrap filter-row">
         <label class="search lib-search">
           <Search />
-          <input v-model="keyword" placeholder="搜索片名、文案或归档文件…" aria-label="搜索媒体库">
+          <input v-model="keyword" placeholder="搜索标题或文案" aria-label="搜索媒体库">
           <button v-if="keyword" type="button" class="plain clear-btn" aria-label="清空搜索" @click="keyword = ''"><X /></button>
         </label>
-        <select v-model="sourceId" aria-label="按来源筛选">
-          <option value="">全部订阅源</option>
-          <option v-for="s in sources" :key="s.id" :value="s.id">{{ s.title }}</option>
-        </select>
-        <select v-model="kind" aria-label="按资产类型筛选">
-          <option value="all">全部类型</option>
-          <option value="telegram">Telegram 下载</option>
-          <option value="external">外部导入</option>
-        </select>
+        <button type="button" class="filter-toggle" :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">
+          筛选 <ChevronDown />
+        </button>
+        <div class="library-filters" :class="{ expanded: filtersOpen }">
+          <select v-model="sourceId" aria-label="按来源筛选">
+            <option value="">全部订阅源</option>
+            <option v-for="s in sources" :key="s.id" :value="s.id">{{ s.title }}</option>
+          </select>
+          <select v-model="kind" aria-label="按资产类型筛选">
+            <option value="all">全部类型</option>
+            <option value="telegram">Telegram 下载</option>
+            <option value="external">外部导入</option>
+            <option value="derivative">衍生视频</option>
+          </select>
+          <select v-model="days" aria-label="按入库时间筛选">
+            <option :value="0">全部时间</option>
+            <option v-for="n in [1, 7, 30, 90]" :key="n" :value="n">近 {{ n }} 天入库</option>
+          </select>
+          <select v-model="sizeRange" aria-label="按文件大小筛选">
+            <option value="">全部大小</option>
+            <option value="small">小于 100 MiB</option>
+            <option value="medium">100 MiB 至不足 1 GiB</option>
+            <option value="large">至少 1 GiB</option>
+          </select>
+          <input v-model="tag" type="search" aria-label="按标签关键词筛选" placeholder="标签关键词">
+        </div>
+        <button v-if="filtersActive" type="button" class="plain link" @click="resetFilters">清除筛选</button>
       </div>
     </div>
 
@@ -433,7 +495,10 @@ void AssetCheckStateRef
 
     <!-- 多选操作条 -->
     <div class="row split flex-wrap gap-8 lib-select-bar">
-      <label class="check">
+      <button type="button" class="plain link" :aria-pressed="selecting" :disabled="busy || (!items.length && !selecting)" @click="toggleSelectionMode">
+        <CheckSquare />{{ selecting ? '取消选择' : '选择视频' }}
+      </button>
+      <label v-if="selecting" class="check check-select">
         <input type="checkbox" :checked="allOnPageSelected" @change="toggleSelectPage">
         本页全选
       </label>
@@ -442,36 +507,39 @@ void AssetCheckStateRef
         <button type="button" class="small-btn" :disabled="busy" @click="batchFlag('favorite', true)"><Star />批量收藏</button>
         <button type="button" class="small-btn" :disabled="busy" @click="batchFlag('protected', true)"><Shield />批量保护</button>
         <button type="button" class="small-btn" :disabled="busy" @click="startRepair(true)"><Wrench />补档选中</button>
-        <button type="button" class="plain link" @click="selected = []">取消选择</button>
       </template>
       <span class="push muted">共 {{ total }} 个视频资产</span>
     </div>
 
     <!-- 海报墙 / 紧凑网格 -->
-    <div v-if="layout !== 'list'" class="asset-wall" :class="layout">
+    <div v-if="loading && !items.length" class="asset-wall" :class="layout === 'compact' ? 'compact' : 'grid'" role="status" aria-label="正在加载媒体库">
+      <div v-for="n in 6" :key="n" class="skeleton asset-cover" />
+    </div>
+    <div v-else-if="layout !== 'list'" class="asset-wall" :class="layout">
       <article
         v-for="a in items"
         :key="a.id"
         class="asset-card"
         :class="{ selected: selected.includes(a.id), compact: layout === 'compact' }"
-        @click="openAsset(a)"
+        @click="selecting ? toggleSelect(a.id) : openAsset(a)"
       >
         <div class="asset-cover">
+          <div v-if="!loadedCovers.has(a.id) || failedCovers.has(a.id)" class="cover-fallback">
+            <span v-if="failedCovers.has(a.id)" class="no-cover-label">无图片</span>
+          </div>
           <img
             v-if="!failedCovers.has(a.id)"
+            class="asset-real-cover"
             :src="coverSrc(a)"
             :alt="a.title || a.file_name"
             loading="lazy"
             decoding="async"
+            @load="onCoverLoad(a.id)"
             @error="onCoverError(a.id)"
           >
-          <div v-else class="cover-fallback">
-            <Film />
-            <small>{{ a.codec ? a.codec.toUpperCase() : '视频' }}</small>
-          </div>
           <div class="cover-badges">
-            <span v-if="a.duration_sec" class="duration-badge">{{ duration(a.duration_sec) }}</span>
             <span v-if="formatRes(a)" class="res-badge">{{ formatRes(a) }}</span>
+            <span v-if="a.duration_sec" class="duration-badge">{{ mmss(a.duration_sec) }}</span>
           </div>
           <div class="flag-badges">
             <Heart v-if="hasFav(a)" class="fav-icon" />
@@ -479,17 +547,19 @@ void AssetCheckStateRef
           </div>
           <button
             type="button"
+            v-if="selecting"
             class="card-check"
             :class="{ checked: selected.includes(a.id) }"
+            :aria-pressed="selected.includes(a.id)"
             :aria-label="'选择 ' + (a.title || a.file_name)"
             @click.stop="toggleSelect(a.id)"
           >
             <CheckSquare v-if="selected.includes(a.id)" /><Square v-else />
           </button>
-          <div class="play-overlay"><Play /></div>
+          <div v-if="!selecting" class="play-overlay"><Play /></div>
         </div>
         <div class="asset-meta stack tight">
-          <strong class="clip" :title="a.title || a.file_name">{{ a.title || a.file_name }}</strong>
+          <button type="button" class="plain asset-title clip" :aria-pressed="selecting ? selected.includes(a.id) : undefined" :title="a.title || a.file_name">{{ a.title || a.file_name }}</button>
           <small class="muted clip" :title="a.source_title">
             {{ a.source_title || (a.kind === 'external' ? '外部导入' : 'Telegram') }} · {{ formatSize(a) }}
           </small>
@@ -499,21 +569,21 @@ void AssetCheckStateRef
 
     <!-- 列表模式 -->
     <div v-else class="asset-list">
-      <div v-for="a in items" :key="a.id" class="asset-list-row" @click="openAsset(a)">
-        <input v-model="selected" type="checkbox" :value="a.id" aria-label="选择资产" @click.stop>
+      <div v-for="a in items" :key="a.id" class="asset-list-row" @click="selecting ? toggleSelect(a.id) : openAsset(a)">
+        <input v-if="selecting" v-model="selected" type="checkbox" :value="a.id" :aria-label="'选择 ' + (a.title || a.file_name)" @click.stop>
         <div class="list-thumb">
+          <span v-if="failedCovers.has(a.id)" class="no-cover-label">无图片</span>
           <img
-            v-if="!failedCovers.has(a.id)"
+            v-else
             :src="coverSrc(a)"
             alt=""
             loading="lazy"
             @error="onCoverError(a.id)"
           >
-          <Film v-else />
         </div>
         <div class="grow list-main">
           <div class="row gap-6">
-            <strong class="clip">{{ a.title || a.file_name }}</strong>
+            <button type="button" class="plain asset-title clip" :aria-pressed="selecting ? selected.includes(a.id) : undefined">{{ a.title || a.file_name }}</button>
             <Heart v-if="hasFav(a)" class="fav-icon" />
             <Shield v-if="isProtected(a)" class="prot-icon" />
           </div>
@@ -530,9 +600,8 @@ void AssetCheckStateRef
 
     <div v-if="!items.length && !loading" class="empty">
       <Film />
-      <span>{{ keyword || sourceId || kind !== 'all' ? '没有符合筛选条件的视频资产' : '媒体库暂无已索引视频' }}</span>
+      <span>{{ filtersActive ? '没有符合筛选条件的视频资产' : '媒体库暂无已索引视频' }}</span>
     </div>
-    <div v-if="loading" class="empty small-empty"><span>正在加载媒体库…</span></div>
 
     <div class="row split pager-row">
       <Pager :page="page" :pages="pages" :total="total" @change="p => { cursor = ''; loadAssets(p) }" />
@@ -561,31 +630,39 @@ void AssetCheckStateRef
 .clear-btn :deep(svg) { width: 14px; height: 14px }
 .lib-select-bar { padding: 4px 0 }
 .asset-wall { display: grid; gap: 14px }
-.asset-wall.grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)) }
+.asset-wall.grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)) }
 .asset-wall.compact { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px }
 .asset-card {
-  background: var(--soft);
+  min-width: 0;
+  background: var(--panel);
   border: 1px solid var(--edge);
   border-radius: var(--radius-md);
   overflow: hidden;
   cursor: pointer;
   transition: transform 0.18s var(--spring-snappy), box-shadow 0.18s ease, border-color 0.18s ease;
 }
+.asset-title.plain { display: block; padding: 0; min-height: 0; max-width: 100%; text-align: left; font: inherit; font-weight: 600; }
+.asset-card:focus-within, .asset-list-row:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
 .asset-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-hover); border-color: var(--edge-strong) }
 .asset-card.selected { border-color: var(--solid); box-shadow: 0 0 0 2px var(--ring) }
-.asset-cover { position: relative; aspect-ratio: 16 / 10; background: #141417; overflow: hidden }
+.asset-cover { position: relative; aspect-ratio: 16 / 9; background: var(--soft); overflow: hidden }
 .asset-card.compact .asset-cover { aspect-ratio: 16 / 9 }
 .asset-cover img { width: 100%; height: 100%; object-fit: cover; display: block }
+.asset-cover .asset-art-bg,
+.list-thumb .asset-art-bg { position: absolute; inset: 0; }
+.asset-cover .asset-real-cover { position: relative; z-index: 1; transition: transform 0.3s ease; }
+.asset-card:hover .asset-real-cover { transform: scale(1.04); }
+.asset-card .card-check { z-index: 3; }
 .cover-fallback {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 4px; color: rgba(255, 255, 255, 0.55);
+  gap: 4px; color: var(--muted); background: var(--soft);
 }
-.cover-fallback svg { width: 30px; height: 30px }
-.cover-badges { position: absolute; left: 6px; right: 6px; bottom: 5px; display: flex; justify-content: space-between; pointer-events: none }
+.cover-fallback svg { width: 28px; height: 28px; opacity: 0.65 }
+.cover-badges { position: absolute; left: 6px; right: 6px; bottom: 6px; z-index: 2; display: flex; justify-content: flex-end; gap: 4px; pointer-events: none }
 .duration-badge, .res-badge {
   background: rgba(0, 0, 0, 0.7); color: #fff; font-size: 10.5px; line-height: 1.3; padding: 1px 5px; border-radius: 4px;
 }
-.flag-badges { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px }
+.flag-badges { position: absolute; z-index: 2; top: 6px; right: 6px; display: flex; gap: 4px }
 .fav-icon { width: 15px; height: 15px; color: #ff9500; fill: #ff9500 }
 .prot-icon { width: 15px; height: 15px; color: #34c759 }
 .asset-cover .flag-badges .fav-icon, .asset-cover .flag-badges .prot-icon {
@@ -593,25 +670,25 @@ void AssetCheckStateRef
 }
 .card-check {
   position: absolute; top: 6px; left: 6px; min-height: 0; padding: 2px; border: none; border-radius: 6px;
-  background: rgba(255, 255, 255, 0.9); color: var(--blue); box-shadow: var(--shadow-xs);
+  background: var(--panel); color: var(--blue); width: 28px; height: 28px; box-shadow: var(--shadow-xs);
 }
 .card-check.checked { background: var(--solid); color: #fff }
 .card-check svg { width: 16px; height: 16px; display: block }
 .play-overlay {
-  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  z-index: 2; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   background: rgba(0, 0, 0, 0.2); opacity: 0; transition: opacity 0.15s ease; pointer-events: none; color: #fff;
 }
 .asset-card:hover .play-overlay { opacity: 1 }
 .play-overlay svg { width: 34px; height: 34px; fill: rgba(255,255,255,0.85); filter: drop-shadow(0 2px 8px rgba(0,0,0,0.4)) }
-.asset-meta { padding: 8px 10px; font-size: 12.5px }
-.asset-meta small { font-size: 11.5px }
-.asset-card.compact .asset-meta { padding: 6px 8px; font-size: 11.5px }
+.asset-meta { padding: 8px 10px; font-size: 14px }
+.asset-meta small { font-size: 12px }
+.asset-card.compact .asset-meta { padding: 6px 8px; font-size: 12px }
 .asset-list { display: flex; flex-direction: column }
 .asset-list-row {
   display: flex; align-items: center; gap: 10px; padding: 8px 6px; border-bottom: 0.5px solid var(--edge); cursor: pointer; border-radius: 8px;
 }
 .asset-list-row:hover { background: var(--soft) }
-.list-thumb { width: 88px; aspect-ratio: 16 / 10; border-radius: 6px; overflow: hidden; background: var(--soft); flex: none; display: flex; align-items: center; justify-content: center }
+.list-thumb { position: relative; width: 88px; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: var(--soft); flex: none; display: flex; align-items: center; justify-content: center }
 .list-thumb img { width: 100%; height: 100%; object-fit: cover }
 .list-thumb svg { width: 22px; height: 22px; color: var(--muted) }
 .list-main { display: flex; flex-direction: column; gap: 2px; font-size: 13px }
@@ -630,9 +707,30 @@ void AssetCheckStateRef
 .check-item small { display: block }
 .repair-policy-row label { display: flex; flex-direction: column; gap: 4px; font-size: 12px }
 .small-btn { min-height: 28px; padding: 3px 9px; font-size: 12px }
-@media (max-width: 640px) {
-  .asset-wall.grid { grid-template-columns: repeat(2, 1fr); gap: 10px }
-  .asset-wall.compact { grid-template-columns: repeat(3, 1fr); gap: 8px }
+.filter-toggle { display: none }
+.library-filters { display: contents }
+.library-filters > * { min-width: 0; width: 100% }
+.filter-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px }
+.filter-row > * { min-width: 0; width: 100%; max-width: none }
+.filter-row .lib-search { grid-column: span 2 }
+@media (max-width: 660px) {
+  .filter-row .lib-search { grid-column: auto }
+  .filter-row { grid-template-columns: minmax(0, 1fr) 80px }
+  .filter-toggle { display: inline-flex; padding-inline: 6px }
+  .filter-toggle[aria-expanded=true] { color: var(--blue); background: var(--pale) }
+  .library-filters { display: none }
+  .library-filters.expanded { grid-column: 1/-1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
+  .library-filters input { grid-column: 1/-1 }
+  .lib-toolbar :is(button, select, input), .lib-select-bar button { min-height: 44px }
+  .lib-toolbar .icon { width: 44px }
+  .asset-card .card-check::after { content: ''; position: absolute; inset: -8px }
+  .asset-card.compact .res-badge { display: none }
+  .asset-card.compact .card-check { width: 24px; height: 24px; top: 3px; left: 3px }
+  .asset-card.compact .card-check::after { inset: -10px }
+  .asset-card.compact .cover-badges { bottom: 2px; right: 2px }
+  .asset-meta { padding: 7px; font-size: 13px }
+  .asset-wall.grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+  .asset-wall.compact { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px }
   .list-date { display: none }
 }
 </style>
