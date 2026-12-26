@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -580,5 +581,45 @@ func TestPhase4PersistentMediaRefreshAndHealthComponents(t *testing.T) {
 	dash := req("GET", "/api/dashboard", "", true)
 	if _, ok := dash["onboarding"].(M); !ok {
 		t.Fatalf("missing onboarding in /api/dashboard: %+v", dash)
+	}
+}
+
+func TestQuickLinkAliasUsernameResolution(t *testing.T) {
+	srv, m, _, _ := newFullTestServer(t)
+	req := authedClient(t, srv)
+	req("POST", "/api/telegram/dialogs/refresh", "", true)
+
+	// 模拟频道同时绑定主用户名 @demo_channel 与别名 @alias_channel：
+	// 本地对话缓存只有主用户名，解析别名链接时应通过 Export(ChatArg) 回退并映射回已缓存频道。
+	m.ExportHook = func(_ context.Context, _ string, r engine.ExportRequest) (engine.ExportResult, error) {
+		if r.PeerKey == "" && r.ChatArg == "alias_channel" {
+			return engine.ExportResult{
+				DialogID: 1,
+				Messages: m.Messages["channel:1"],
+			}, nil
+		}
+		return engine.ExportResult{}, errors.New("dialog not found")
+	}
+
+	parsed := req("POST", "/api/quick-download/parse", `{"links":"https://t.me/alias_channel/1?single","allow_partial":true}`, true)
+	items, ok := parsed["items"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("expected 1 parsed item for alias username, got %+v", parsed)
+	}
+	item := items[0].(M)
+	if item["peer_key"] != "channel:1" {
+		t.Fatalf("expected resolved peer_key channel:1, got %+v", item["peer_key"])
+	}
+	if item["channel_title"] != m.Dialogs[0].Title {
+		t.Fatalf("expected cached channel_title %q, got %+v", m.Dialogs[0].Title, item["channel_title"])
+	}
+	if parsed["failed_count"] != float64(0) {
+		t.Fatalf("expected 0 failures, got %+v", parsed)
+	}
+
+	// 确实无法访问/不存在的用户名仍应报错
+	bad := req("POST", "/api/quick-download/parse", `{"links":"https://t.me/no_such_channel/1","allow_partial":true}`, true)
+	if bad["failed_count"] != float64(1) {
+		t.Fatalf("expected 1 failure for inaccessible username, got %+v", bad)
 	}
 }

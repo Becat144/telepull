@@ -143,12 +143,22 @@ func (a *Adapter) exportMessagesWithProxy(ctx context.Context, ns, rawProxy stri
 		// 评论导出的对话映射与分页尚未按固定版 tdl 验证，先明确拒绝。
 		return result, errors.New("评论区导出能力未验证，暂不可用")
 	}
-	kind, expected, err := engine.ParsePeerKey(r.PeerKey)
-	if err != nil {
-		return result, err
+	resolveByArg := r.PeerKey == "" && r.ChatArg != "" && r.Last == 0 && r.FromID > 0 && r.ToID >= r.FromID && r.ToID-r.FromID < 2000 && r.ToID < math.MaxInt32
+	var kind string
+	var expected int64
+	var err error
+	if resolveByArg {
+		kind = "channel"
+	} else {
+		kind, expected, err = engine.ParsePeerKey(r.PeerKey)
+		if err != nil {
+			return result, err
+		}
 	}
 	args := []string{"chat", "export", "--all", "--with-content", "--raw"}
-	if numeric || kind != "saved" {
+	if resolveByArg {
+		args = append(args, "-c", r.ChatArg)
+	} else if numeric || kind != "saved" {
 		arg := r.ChatArg
 		if numeric || arg == "" {
 			arg = strconv.FormatInt(expected, 10)
@@ -168,6 +178,9 @@ func (a *Adapter) exportMessagesWithProxy(ctx context.Context, ns, rawProxy stri
 	raw, err := a.export(ctx, ns, rawProxy, args)
 	if err != nil {
 		return result, err
+	}
+	if resolveByArg {
+		expected = raw.ID
 	}
 	if raw.ID != expected || len(raw.Messages) > 2000 || r.Last > 0 && len(raw.Messages) > r.Last {
 		return result, errors.New("tdl 导出对话或条数不匹配")

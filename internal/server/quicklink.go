@@ -236,7 +236,13 @@ func (s *Server) resolveDialogForLink(ctx context.Context, ss *engine.Sessions, 
 			Title:      fmt.Sprintf("频道 %d", link.ChannelID),
 		}, nil
 	}
-	return store.Dialog{}, fmt.Errorf("未在已加入的对话中找到 @%s，请先在 Telegram 订阅或加入该频道", link.Username)
+	// 公开频道可能绑定了多个用户名（主用户名/别名/收藏用户名），tdl chat ls 只返回其中一个；
+	// 未命中本地对话缓存时交由 tdl chat export -c <username> 直接向 Telegram 解析。
+	return store.Dialog{
+		PeerType:   "channel",
+		TDLChatArg: link.Username,
+		Title:      "@" + link.Username,
+	}, nil
 }
 
 func (s *Server) resolveQuickItemsDetailed(ctx context.Context, req quickLinkRequest) ([]resolvedQuickItem, []quickLinkItemView, []quickLinkEntryResult, error) {
@@ -338,8 +344,41 @@ func (s *Server) resolveQuickItemsDetailed(ctx context.Context, req quickLinkReq
 			lo = max(1, link.MsgID-9)
 			hi = link.MsgID + 9
 		}
-		tempSrc := store.Source{AccountID: ss.UserID(), PeerKey: d.PeerKey, PeerType: d.PeerType, RawPeerID: d.RawPeerID, TDLChatArg: d.TDLChatArg, Title: d.Title}
-		msgs, err := poller.Window(ctx, ss, engine.Interactive, tempSrc, lo, hi)
+		var msgs []engine.Message
+		if d.PeerKey == "" {
+			expRes, expErr := ss.Export(ctx, engine.Interactive, engine.ExportRequest{
+				ChatArg: d.TDLChatArg,
+				FromID:  lo,
+				ToID:    hi,
+			})
+			if expErr != nil {
+				err = expErr
+			} else if expRes.DialogID <= 0 {
+				err = fmt.Errorf("未在已加入的对话中找到 @%s，请先在 Telegram 订阅或加入该频道", link.Username)
+			} else {
+				msgs = expRes.Messages
+				if dialogs, dErr := s.db.Dialogs(); dErr == nil {
+					for _, cd := range dialogs {
+						if cd.RawPeerID == expRes.DialogID && (cd.PeerType == "channel" || cd.PeerType == "chat") {
+							d = cd
+							break
+						}
+					}
+				}
+				if d.PeerKey == "" {
+					d = store.Dialog{
+						PeerKey:    engine.FormatPeerKey("channel", expRes.DialogID),
+						PeerType:   "channel",
+						RawPeerID:  expRes.DialogID,
+						TDLChatArg: strconv.FormatInt(expRes.DialogID, 10),
+						Title:      "@" + link.Username,
+					}
+				}
+			}
+		} else {
+			tempSrc := store.Source{AccountID: ss.UserID(), PeerKey: d.PeerKey, PeerType: d.PeerType, RawPeerID: d.RawPeerID, TDLChatArg: d.TDLChatArg, Title: d.Title}
+			msgs, err = poller.Window(ctx, ss, engine.Interactive, tempSrc, lo, hi)
+		}
 		if err != nil {
 			if !req.AllowPartial {
 				return nil, nil, nil, err

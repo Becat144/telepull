@@ -4,7 +4,30 @@
 
 ---
 
-## v2.5.0（最新开发 / 预发布）
+## v2.5.1（最新）
+
+发布日期：`2026-12-26`
+
+### 问题修复
+
+- **单链接随手下支持多用户名 / 别名 / 收藏用户名频道**：当 Telegram 频道同时绑定多个用户名或 Fragment 收藏用户名，导致 `tdl chat ls -o json` 返回的单个 `username` 字段不包含链接中的用户名（或为空）时，不再直接报错「未在已加入的对话中找到 @...」，而是直接通过 `tdl chat export -c <username>` 向 Telegram 解析真实频道 ID，再自动匹配回本地已缓存的频道记录（保留频道标题、去重 `peer_key` 与已有订阅路由规则）。
+- **引擎导出校验兼容性**：`internal/engine/tdl/messages.go` 仅在 `PeerKey` 为空、显式指定 `ChatArg` 与消息 ID 区间时允许按用户名解析对话；其他导出调用路径的严格校验保持不变。
+- **单元测试**：新增 `TestQuickLinkAliasUsernameResolution` 回归测试，覆盖别名用户名解析与不可访问用户名失败分支。
+
+### 安装包与校验信息
+
+| 文件名 | 平台 / 架构 | 大小 | SHA-256 |
+| :--- | :--- | :--- | :--- |
+| `tg-fnos-dl-2.5.1-x86.fpk` | 飞牛 fnOS · `x86_64` | 44.3 MB (46,423,606 B) | `db3cd4e0ae5ad1b7d7c034f00f3b4d4076163a60fbda18d3903e194d7b500264` |
+| `tg-fnos-dl-2.5.1-arm.fpk` | 飞牛 fnOS · `ARM64` | 40.3 MB (42,301,467 B) | `d7434e2d560ba0934c64c0ea90dd5537a0afb255b844c9136c719c278059ec9c` |
+| `tg-syno-dl-2.5.1-x86_64.spk` | 群晖 DSM 7 · `x86_64` | 44.5 MB (46,643,200 B) | `5ec605e386c02251066bdffd8163efcb8b7df082b7e2dbda524ed889efbbba63` |
+| `tg-syno-dl-2.5.1-arm64.spk` | 群晖 DSM 7 · `ARM64` | 40.5 MB (42,506,240 B) | `d7c9a57d836faeb6a0e552b338c41c5af500cb00e90339d6398b0c42376fa151` |
+
+> 完整校验文件 `SHA256SUMS.txt` 随 [v2.5.1 Release](https://github.com/Becat144/telepull/releases/tag/v2.5.1) 一并提供。
+
+---
+
+## v2.5.0
 
 发布日期：`2026-12-26`  
 关联提交：[`c03d48c`](https://github.com/Becat144/telepull/commit/c03d48c88b4521de9e74486dcda817f08af5b7a0)
