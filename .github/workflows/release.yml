@@ -10,6 +10,10 @@ on:
         description: "发布版本号（不含 v 前缀，如 2.6.0）"
         required: false
         type: string
+      source_run_id:
+        description: "可选：直接从指定成功的 Release Run ID 汇总产物发布（跳过重建）"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -54,6 +58,7 @@ jobs:
   build-fnos:
     name: 构建飞牛 fnOS .fpk（full + lite）
     needs: prepare
+    if: ${{ inputs.source_run_id == '' }}
     runs-on: ubuntu-latest
     steps:
       - name: 检出源码
@@ -99,6 +104,7 @@ jobs:
   build-synology:
     name: 构建群晖 DSM 7 .spk（full + lite）
     needs: prepare
+    if: ${{ inputs.source_run_id == '' }}
     runs-on: ubuntu-latest
     steps:
       - name: 检出源码
@@ -144,6 +150,7 @@ jobs:
   build-desktop-windows:
     name: 构建 Windows 桌面端 (${{ matrix.platform }})
     needs: prepare
+    if: ${{ inputs.source_run_id == '' }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -194,6 +201,8 @@ jobs:
   build-desktop-macos:
     name: 构建 macOS 桌面端 (${{ matrix.platform }})
     needs: prepare
+    if: ${{ inputs.source_run_id == '' }}
+    continue-on-error: true
     runs-on: macos-15
     strategy:
       fail-fast: false
@@ -243,6 +252,7 @@ jobs:
   docker-images:
     name: 构建并推送双架构 Docker 镜像
     needs: prepare
+    if: ${{ inputs.source_run_id == '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -308,16 +318,50 @@ jobs:
       - build-desktop-windows
       - build-desktop-macos
       - docker-images
+    if: |
+      always() &&
+      needs.prepare.result == 'success' &&
+      (
+        inputs.source_run_id != '' ||
+        (
+          needs.build-fnos.result == 'success' &&
+          needs.build-synology.result == 'success' &&
+          needs.build-desktop-windows.result == 'success' &&
+          needs.docker-images.result == 'success'
+        )
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
-      - name: 下载全部构建产物
+      - name: 下载全部构建产物（当前运行）
+        if: ${{ inputs.source_run_id == '' }}
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           pattern: pkg-*
           merge-multiple: true
+
+      - name: 下载已有构建产物（指定 Run ID）
+        if: ${{ inputs.source_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: pkg-*
+          merge-multiple: true
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 检查是否缺失 macOS 产物
+        id: macos_check
+        shell: bash
+        run: |
+          if ls release-assets/*.dmg >/dev/null 2>&1; then
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: 生成统一 SHA256SUMS.txt
         working-directory: release-assets
@@ -332,4 +376,5 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: TelePull v${{ needs.prepare.outputs.version }}
           generate_release_notes: true
+          body: ${{ steps.macos_check.outputs.missing == 'true' && '> ⚠️ 本次发布时 GitHub `macos-15` 托管队列无可用构建机，暂未附带 macOS `.dmg` 安装包；飞牛 `.fpk`、群晖 `.spk`、Windows `.zip` 与 Docker 双架构镜像均已就绪，macOS 安装包将在队列恢复后补传。' || '' }}
           files: release-assets/*
