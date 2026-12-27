@@ -33,14 +33,14 @@ func (s *Server) configureSync() {
 	s.poller = poller.New(s.db, s.sessions)
 	s.poller.Rule = s.settings.Rule
 	s.poller.GlobalRouting = globalRouting
-	s.poller.AllowedRoots = s.cfg.AllowedRoots
+	s.poller.CurrentRoots = s.allowedRoots
 	s.poller.ProxyReady = s.proxyReady
 	ss := s.sessions
 	s.poller.OnError = func(id int64, e error) { s.workerError(ss, fmt.Sprintf("poll:%d", id), e) }
 	s.scanner = scanner.New(s.db, s.sessions)
 	s.scanner.Rule = s.settings.Rule
 	s.scanner.GlobalRouting = globalRouting
-	s.scanner.AllowedRoots = s.cfg.AllowedRoots
+	s.scanner.CurrentRoots = s.allowedRoots
 }
 
 func (s *Server) workerError(group *engine.Sessions, category string, err error) {
@@ -81,7 +81,8 @@ func (s *Server) watchAuth() {
 }
 
 func (s *Server) newDownloader() *downloader.Downloader {
-	d := downloader.New(s.db, s.sessions, s.cfg.PkgVar, s.cfg.AllowedRoots)
+	d := downloader.New(s.db, s.sessions, s.cfg.PkgVar, nil)
+	d.CurrentRoots = s.allowedRoots
 	d.Drive = s.driveService()
 	d.Assets = media.New(s.db, s.settings.FFmpegPath)
 	d.Categories = s.settings.Categories

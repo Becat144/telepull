@@ -16,20 +16,56 @@ import (
 	"syscall"
 )
 
+const (
+	PlatformFnOS     = "fnos"
+	PlatformSynology = "synology"
+	PlatformLinux    = "linux"
+	PlatformDocker   = "docker"
+	PlatformWindows  = "windows"
+	PlatformDarwin   = "darwin"
+)
+
+type LoadOptions struct {
+	Desktop bool
+}
+
 type Config struct {
-	PkgVar                             string
-	AllowedRoots                       []string
-	AccessibleRoots                    []string
-	DefaultTarget                      string
-	ListenAddr                         string
-	Platform                           string
-	ServicePort                        int
-	GatewaySocket                      string
-	GatewayPrefix                      string
+	PkgVar                                 string
+	AllowedRoots                           []string
+	AccessibleRoots                        []string
+	DefaultTarget                          string
+	ListenAddr                             string
+	Platform                               string
+	Desktop                                bool
+	ServicePort                            int
+	GatewaySocket                          string
+	GatewayPrefix                          string
 	AppEnv, TDLBin, SingBoxBin, EngineMode string
-	TLSCertFile, TLSKeyFile            string
-	TLSAutoSelfSigned                  bool
-	SecretKey                          []byte `json:"-"`
+	TLSCertFile, TLSKeyFile                string
+	TLSAutoSelfSigned                      bool
+	SecretKey                              []byte `json:"-"`
+}
+
+func (c Config) IsDesktop() bool {
+	return c.Desktop || c.Platform == PlatformWindows || c.Platform == PlatformDarwin
+}
+
+func hasLegacyNASEnv() bool {
+	for _, key := range []string{
+		"TRIM_PKGVAR",
+		"TRIM_DATA_SHARE_PATHS",
+		"TRIM_DATA_ACCESSIBLE_PATHS",
+		"TRIM_SERVICE_PORT",
+		"TRIM_LISTEN_ADDR",
+		"TRIM_GATEWAY_SOCKET",
+		"TRIM_GATEWAY_PREFIX",
+		"SYNO_ACL_TOLERANT",
+	} {
+		if strings.TrimSpace(os.Getenv(key)) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func envOr(name, fallback string) string {
@@ -68,8 +104,17 @@ func EnsurePrivateDir(dir string) error {
 }
 
 func Load() (Config, error) {
+	return LoadWithOptions(LoadOptions{})
+}
+
+func LoadDesktop() (Config, error) {
+	return LoadWithOptions(LoadOptions{Desktop: true})
+}
+
+func LoadWithOptions(opts LoadOptions) (Config, error) {
 	c := Config{
 		PkgVar:        os.Getenv("TRIM_PKGVAR"),
+		Desktop:       opts.Desktop,
 		GatewaySocket: strings.TrimSpace(os.Getenv("TRIM_GATEWAY_SOCKET")),
 		GatewayPrefix: strings.TrimSpace(os.Getenv("TRIM_GATEWAY_PREFIX")),
 		AppEnv:        envOr("APP_ENV", "production"),
@@ -99,8 +144,17 @@ func Load() (Config, error) {
 	}
 	c.ServicePort = int(port)
 	c.ListenAddr = strings.TrimSpace(envOr("LISTEN_ADDR", os.Getenv("TRIM_LISTEN_ADDR")))
+	if c.ListenAddr == "" && opts.Desktop {
+		c.ListenAddr = "127.0.0.1"
+	}
 	if c.ListenAddr != "" && c.ListenAddr != "localhost" && net.ParseIP(c.ListenAddr) == nil {
 		return Config{}, errors.New("LISTEN_ADDR 必须为合法 IP 地址或 localhost")
+	}
+	if opts.Desktop && c.ListenAddr != "" && c.ListenAddr != "localhost" {
+		ip := net.ParseIP(c.ListenAddr)
+		if ip == nil || !ip.IsLoopback() {
+			return Config{}, errors.New("桌面模式 LISTEN_ADDR 仅允许本机回环地址")
+		}
 	}
 	if c.GatewaySocket != "" {
 		if !filepath.IsAbs(c.GatewaySocket) || hasParent(c.GatewaySocket) {
@@ -112,18 +166,20 @@ func Load() (Config, error) {
 	if platform == "" {
 		switch {
 		case c.GatewaySocket != "":
-			platform = "fnos"
+			platform = PlatformFnOS
 		case SynoACLTolerant():
-			platform = "synology"
+			platform = PlatformSynology
+		case (opts.Desktop || !hasLegacyNASEnv()) && (runtime.GOOS == PlatformWindows || runtime.GOOS == PlatformDarwin):
+			platform = runtime.GOOS
 		default:
-			platform = "linux"
+			platform = PlatformLinux
 		}
 	}
 	switch platform {
-	case "fnos", "synology", "linux":
+	case PlatformFnOS, PlatformSynology, PlatformLinux, PlatformDocker, PlatformWindows, PlatformDarwin:
 		c.Platform = platform
 	default:
-		return Config{}, errors.New("APP_PLATFORM 必须为 fnos、synology 或 linux")
+		return Config{}, errors.New("APP_PLATFORM 必须为 fnos、synology、linux、docker、windows 或 darwin")
 	}
 	if c.GatewayPrefix != "" {
 		p := strings.TrimRight(c.GatewayPrefix, "/")
@@ -133,6 +189,25 @@ func Load() (Config, error) {
 			}
 		}
 		c.GatewayPrefix = p
+	}
+	rawSharePaths := os.Getenv("TRIM_DATA_SHARE_PATHS")
+	rawAccessiblePaths := os.Getenv("TRIM_DATA_ACCESSIBLE_PATHS")
+	var defaultDownloadRoot string
+	if c.Platform == PlatformDocker || c.Platform == PlatformWindows || c.Platform == PlatformDarwin {
+		needPkgVar := strings.TrimSpace(c.PkgVar) == ""
+		needDownloadRoot := strings.TrimSpace(rawSharePaths) == "" && strings.TrimSpace(rawAccessiblePaths) == ""
+		if needPkgVar || needDownloadRoot {
+			defPkg, defDL, err := defaultPlatformPathsFn(c.Platform)
+			if err != nil {
+				return Config{}, err
+			}
+			if needPkgVar && defPkg != "" {
+				c.PkgVar = defPkg
+			}
+			if needDownloadRoot && defDL != "" {
+				defaultDownloadRoot = defDL
+			}
+		}
 	}
 	if !filepath.IsAbs(c.PkgVar) || hasParent(c.PkgVar) {
 		return Config{}, errors.New("TRIM_PKGVAR 必须为绝对路径")
@@ -159,13 +234,24 @@ func Load() (Config, error) {
 		}
 		return nil
 	}
-	for _, root := range filepath.SplitList(os.Getenv("TRIM_DATA_SHARE_PATHS")) {
+	for _, root := range filepath.SplitList(rawSharePaths) {
 		if err := appendRoot(root, false); err != nil {
 			return Config{}, err
 		}
 	}
-	for _, root := range filepath.SplitList(os.Getenv("TRIM_DATA_ACCESSIBLE_PATHS")) {
+	for _, root := range filepath.SplitList(rawAccessiblePaths) {
 		if err := appendRoot(root, true); err != nil {
+			return Config{}, err
+		}
+	}
+	if defaultDownloadRoot != "" && len(c.AllowedRoots) == 0 {
+		if !filepath.IsAbs(defaultDownloadRoot) || hasParent(defaultDownloadRoot) {
+			return Config{}, errors.New("共享目录必须为绝对路径")
+		}
+		if err := os.MkdirAll(defaultDownloadRoot, defaultSharedDirPerm); err != nil {
+			return Config{}, err
+		}
+		if err := appendRoot(defaultDownloadRoot, true); err != nil {
 			return Config{}, err
 		}
 	}
@@ -217,7 +303,75 @@ type InitConfig struct {
 
 var ErrSetupRequired = errors.New("生产环境缺少安装参数，请通过安装向导或 reset-password 初始化管理员")
 
-func (c Config) SetupAllowed(hasAdmin bool) bool { return !hasAdmin && c.AppEnv == "development" }
+func (c Config) SetupAllowed(hasAdmin bool) bool {
+	if hasAdmin {
+		return false
+	}
+	return c.AppEnv == "development" || c.Platform == PlatformDocker || c.IsDesktop()
+}
+
+func validateInitConfig(init *InitConfig) error {
+	if strings.TrimSpace(init.AdminPassword) == "" || len(init.AdminPassword) > 72 {
+		return errors.New("安装参数无效或缺少管理员密码")
+	}
+	if init.ProxyURL != "" {
+		u, err := url.Parse(init.ProxyURL)
+		if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") {
+			return errors.New("安装代理地址无效或含凭据")
+		}
+	}
+	return nil
+}
+
+func readAdminPasswordFile(path string, limit int64) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", errors.New("读取 ADMIN_PASSWORD_FILE 失败")
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		return "", errors.New("ADMIN_PASSWORD_FILE 不是有效文件")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(raw)) > limit {
+		clear(raw)
+		return "", errors.New("ADMIN_PASSWORD_FILE 内容无效或过大")
+	}
+	defer clear(raw)
+	line, _, _ := strings.Cut(string(raw), "\n")
+	line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+	if line == "" {
+		return "", errors.New("安装参数无效或缺少管理员密码")
+	}
+	return line, nil
+}
+
+func consumeInitFromEnv(limit int64) (*InitConfig, error) {
+	pwFile := strings.TrimSpace(os.Getenv("ADMIN_PASSWORD_FILE"))
+	pwEnv := os.Getenv("ADMIN_PASSWORD")
+	if pwFile == "" && pwEnv == "" {
+		return nil, nil
+	}
+	var pw string
+	if pwFile != "" {
+		var err error
+		pw, err = readAdminPasswordFile(pwFile, limit)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		pw = pwEnv
+	}
+	init := &InitConfig{
+		AdminPassword: pw,
+		ProxyURL:      strings.TrimSpace(os.Getenv("INIT_PROXY_URL")),
+	}
+	if err := validateInitConfig(init); err != nil {
+		return nil, err
+	}
+	return init, nil
+}
 
 // ConsumeInit 读取后立即删除明文，即使参数无效也不重复消费。已有管理员不会被覆盖。
 func (c Config) ConsumeInit(hasAdmin bool) (*InitConfig, error) {
@@ -225,7 +379,18 @@ func (c Config) ConsumeInit(hasAdmin bool) (*InitConfig, error) {
 	const limit = 64 << 10
 	data, err := readPrivate(path, limit)
 	if errors.Is(err, os.ErrNotExist) {
-		if !hasAdmin && !c.SetupAllowed(false) {
+		if hasAdmin {
+			return nil, nil
+		}
+		// 仅开发环境、Docker 与桌面端允许通过环境变量或密码文件完成首次初始化，
+		// fnos/synology/linux 生产安装必须依赖受限权限的 init.json。
+		if c.AppEnv == "development" || c.Platform == PlatformDocker || c.IsDesktop() {
+			init, envErr := consumeInitFromEnv(limit)
+			if envErr != nil || init != nil {
+				return init, envErr
+			}
+		}
+		if !c.SetupAllowed(false) {
 			return nil, ErrSetupRequired
 		}
 		return nil, nil
@@ -241,14 +406,11 @@ func (c Config) ConsumeInit(hasAdmin bool) (*InitConfig, error) {
 		return nil, nil
 	}
 	var init InitConfig
-	if len(data) > limit || json.Unmarshal(data, &init) != nil || strings.TrimSpace(init.AdminPassword) == "" || len(init.AdminPassword) > 72 {
+	if len(data) > limit || json.Unmarshal(data, &init) != nil {
 		return nil, errors.New("安装参数无效或缺少管理员密码")
 	}
-	if init.ProxyURL != "" {
-		u, err := url.Parse(init.ProxyURL)
-		if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") {
-			return nil, errors.New("安装代理地址无效或含凭据")
-		}
+	if err := validateInitConfig(&init); err != nil {
+		return nil, err
 	}
 	return &init, nil
 }

@@ -132,6 +132,8 @@ func (s *Server) restoreProfiles() error {
 
 func (s *Server) openProfile(id string, create bool) (*profileRuntime, error) {
 	c := s.cfg
+	c.AllowedRoots = s.allowedRoots()
+	c.AccessibleRoots = s.accessibleRoots()
 	base := filepath.Join(c.PkgVar, "accounts")
 	if err := config.EnsurePrivateDir(base); err != nil {
 		return nil, err
@@ -200,6 +202,9 @@ func (s *Server) openProfile(id string, create bool) (*profileRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
+	if snap := s.roots.Load(); snap != nil {
+		child.roots.Store(snap)
+	}
 	ok = true
 	return &profileRuntime{server: child}, nil
 }
@@ -207,7 +212,12 @@ func (s *Server) openProfile(id string, create bool) (*profileRuntime, error) {
 func (s *Server) listProfiles(w http.ResponseWriter, r *http.Request) {
 	reg := &s.profiles
 	reg.mu.RLock()
-	defer reg.mu.RUnlock()
+	specs := append([]profileSpec(nil), reg.specs...)
+	running := make(map[string]*profileRuntime, len(reg.running))
+	for id, p := range reg.running {
+		running[id] = p
+	}
+	reg.mu.RUnlock()
 	type summary struct {
 		profileSpec
 		Running     bool  `json:"running"`
@@ -216,13 +226,13 @@ func (s *Server) listProfiles(w http.ResponseWriter, r *http.Request) {
 		Downloading int   `json:"downloading"`
 		Pending     int   `json:"pending"`
 	}
-	items := make([]summary, 0, len(reg.specs))
-	for _, spec := range reg.specs {
+	items := make([]summary, 0, len(specs))
+	for _, spec := range specs {
 		v := summary{profileSpec: spec}
 		runtime := s
 		if spec.ID != "main" {
-			p := reg.running[spec.ID]
-			if p == nil {
+			p := running[spec.ID]
+			if p == nil || p.server == nil {
 				items = append(items, v)
 				continue
 			}
@@ -258,7 +268,9 @@ func (s *Server) editProfile(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, errors.New("服务正在关闭"))
 		return
 	}
+	reg.mu.RLock()
 	specs := append([]profileSpec(nil), reg.specs...)
+	reg.mu.RUnlock()
 	id := r.PathValue("id")
 	create := r.Method == http.MethodPost
 	if create {
@@ -302,12 +314,17 @@ func (s *Server) editProfile(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("不能停用主账号或新建账号"))
 		return
 	}
+	// 统一锁序：先持有主服务 s.mu，再更新 s.profiles.mu，保证与桌面根目录撤销/广播严格互斥。
+	s.mu.Lock()
+	reg.mu.RLock()
 	old := reg.running[id]
+	reg.mu.RUnlock()
 	var started *profileRuntime
 	if spec.Enabled && id != "main" && old == nil {
 		var err error
 		started, err = s.openProfile(id, create)
 		if err != nil {
+			s.mu.Unlock()
 			s.audit("账号启动失败", err)
 			fail(w, 500, errors.New("账号启动失败，请检查存储目录和代理配置"))
 			return
@@ -315,6 +332,7 @@ func (s *Server) editProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	data, _ := json.Marshal(specs)
 	if err := s.db.Write(context.WithoutCancel(r.Context()), func(tx *store.Tx) error { return tx.SaveSetting(store.Setting{Key: profileKey, Value: string(data)}) }); err != nil {
+		s.mu.Unlock()
 		if started != nil {
 			started.close()
 		}
@@ -330,6 +348,7 @@ func (s *Server) editProfile(w http.ResponseWriter, r *http.Request) {
 		delete(reg.running, id)
 	}
 	reg.mu.Unlock()
+	s.mu.Unlock()
 	if !spec.Enabled && old != nil {
 		old.close()
 	}
@@ -353,7 +372,9 @@ func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, errors.New("账号不存在"))
 		return
 	}
+	reg.mu.RLock()
 	specs := append([]profileSpec(nil), reg.specs...)
+	reg.mu.RUnlock()
 	idx := -1
 	for i, v := range specs {
 		if v.ID == id {
@@ -367,9 +388,11 @@ func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	nextSpecs := append(specs[:idx], specs[idx+1:]...)
 	data, _ := json.Marshal(nextSpecs)
+	s.mu.Lock()
 	if err := s.db.Write(context.WithoutCancel(r.Context()), func(tx *store.Tx) error {
 		return tx.SaveSetting(store.Setting{Key: profileKey, Value: string(data)})
 	}); err != nil {
+		s.mu.Unlock()
 		fail(w, 500, err)
 		return
 	}
@@ -378,6 +401,7 @@ func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
 	old := reg.running[id]
 	delete(reg.running, id)
 	reg.mu.Unlock()
+	s.mu.Unlock()
 	if old != nil {
 		old.close()
 	}
@@ -395,7 +419,7 @@ func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.DefaultTarget != "" {
 		mediaDir := filepath.Join(s.cfg.DefaultTarget, "Telegram-"+id)
 		if info, err := os.Lstat(mediaDir); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
-			if cleaned, err := config.ValidateAllowedPath(mediaDir, s.cfg.AllowedRoots); err == nil {
+			if cleaned, err := config.ValidateAllowedPath(mediaDir, s.allowedRoots()); err == nil {
 				_ = os.Remove(cleaned)
 			}
 		}

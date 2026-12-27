@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { ChevronDown } from 'lucide-vue-next'
 import { layouts } from './models'
+import { currentMediaLibraryName } from './platform'
 
 const layout = defineModel<string>('layout', { required: true })
 const template = defineModel<string>('template', { required: true })
@@ -9,11 +11,12 @@ defineProps<{
   collapseTemplate?: boolean
 }>()
 
-const layoutHints: Record<string, string> = {
-  tvshow: '频道为剧名、年份为季，适配飞牛影视「电视剧」库',
-  movie: '每个视频独立子文件夹，适配飞牛影视「电影」库',
+// 媒体库名称随平台切换：fnos 用「飞牛影视」，其他平台用 Emby / Jellyfin / Plex 统称。
+const layoutHints = computed<Record<string, string>>(() => ({
+  tvshow: `频道为剧名、年份为季，适配${currentMediaLibraryName.value}「电视剧」库`,
+  movie: `每个视频独立子文件夹，适配${currentMediaLibraryName.value}「电影」库`,
   flat: '直接平铺在频道目录下，适合短视频或按文件夹浏览',
-}
+}))
 </script>
 <template>
   <label>归档布局

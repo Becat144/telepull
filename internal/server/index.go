@@ -30,6 +30,7 @@ func (s *Server) checkMissing(w http.ResponseWriter, r *http.Request) {
 	missing := []store.Downloaded{}
 	var after int64
 	var unavailable int
+	roots := s.allowedRoots()
 	for {
 		rows, err := s.db.IndexAfter(after, 200)
 		if err != nil {
@@ -45,7 +46,7 @@ func (s *Server) checkMissing(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			// 未授权、卷离线或权限不足时不能认定为文件缺失。
-			real, err := config.ValidateAllowedPath(d.FinalPath, s.cfg.AllowedRoots)
+			real, err := config.ValidateAllowedPath(d.FinalPath, roots)
 			if err != nil || real != filepath.Clean(d.FinalPath) {
 				unavailable++
 				continue

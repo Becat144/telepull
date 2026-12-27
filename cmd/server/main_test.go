@@ -31,6 +31,7 @@ func TestVersionWithoutConfig(t *testing.T) {
 
 func TestServeInitTLSAndShutdown(t *testing.T) {
 	root := cliEnv(t)
+	t.Setenv("LISTEN_ADDR", "127.0.0.1")
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +100,7 @@ func TestServeInitTLSAndShutdown(t *testing.T) {
 
 func TestProductionAndReset(t *testing.T) {
 	root := cliEnv(t)
+	t.Setenv("LISTEN_ADDR", "127.0.0.1")
 	ctx := context.Background()
 	if err := run(ctx, nil, nil, io.Discard); !errors.Is(err, config.ErrSetupRequired) {
 		t.Fatal("生产模式未阻止无管理员启动", err)
@@ -127,5 +129,20 @@ func TestProductionAndReset(t *testing.T) {
 	}
 	if err := run(ctx, []string{"reset-password"}, strings.NewReader(strings.Repeat("p", 73)), io.Discard); err == nil {
 		t.Fatal("接受了超长密码")
+	}
+}
+
+func TestResetPasswordRemovesSetupToken(t *testing.T) {
+	root := cliEnv(t)
+	tokenPath := filepath.Join(root, "setup.token")
+	if err := os.WriteFile(tokenPath, []byte("stale-token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"reset-password", "--password", "new-password"}, nil, &out); err != nil {
+		t.Fatalf("重置密码失败: %v", err)
+	}
+	if _, err := os.Stat(tokenPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("重置密码后应清理 setup.token: %v", err)
 	}
 }

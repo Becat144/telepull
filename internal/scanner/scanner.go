@@ -22,10 +22,26 @@ type Scanner struct {
 	GlobalRouting ruleengine.RoutingConfig
 	AllowedRoots  []string
 	High, Low     int
+	// 后台任务每次使用授权目录前都要复核当前快照，防止继续使用失效的路径。
+	CurrentRoots func() []string
 }
 
 func New(db *store.Store, s *engine.Sessions) *Scanner {
-	return &Scanner{db, s, ruleengine.DefaultRule(), ruleengine.DefaultRoutingConfig(), nil, 200, 100}
+	return &Scanner{
+		DB:            db,
+		Sessions:      s,
+		Rule:          ruleengine.DefaultRule(),
+		GlobalRouting: ruleengine.DefaultRoutingConfig(),
+		High:          200,
+		Low:           100,
+	}
+}
+
+func (s *Scanner) allowedRoots() []string {
+	if s.CurrentRoots != nil {
+		return s.CurrentRoots()
+	}
+	return slices.Clone(s.AllowedRoots)
 }
 
 type Request struct {
@@ -163,7 +179,7 @@ func (s *Scanner) PreviewScan(ctx context.Context, r Request) (Preview, error) {
 		startID = p.ToID - maxPreviewSpan + 1
 		sampled = true
 	}
-	m := poller.Merge{Rule: p.Rule, Source: a, GlobalRouting: s.GlobalRouting, AllowedRoots: s.AllowedRoots, JobID: -1}
+	m := poller.Merge{Rule: p.Rule, Source: a, GlobalRouting: s.GlobalRouting, AllowedRoots: s.allowedRoots(), JobID: -1}
 	for cursor := startID - 1; cursor < p.ToID; {
 		msgs, hi, e := s.window(ctx, a, p, cursor)
 		if e != nil {
@@ -184,7 +200,7 @@ func (s *Scanner) DetailScan(ctx context.Context, r Request, excluded map[int64]
 	if e != nil {
 		return Preview{}, e
 	}
-	m := poller.Merge{Rule: p.Rule, Source: a, GlobalRouting: s.GlobalRouting, AllowedRoots: s.AllowedRoots, JobID: -1, Excluded: excluded}
+	m := poller.Merge{Rule: p.Rule, Source: a, GlobalRouting: s.GlobalRouting, AllowedRoots: s.allowedRoots(), JobID: -1, Excluded: excluded}
 	m.TemplateHits = func(raw ruleengine.RawMessage) int64 {
 		day := time.Unix(raw.Date, 0).UTC().Format("2006-01-02")
 		n, err := s.DB.AdTemplateHits7d(a.AccountID, a.ID, day, ruleengine.AdTemplateHash(raw.Caption))
@@ -306,7 +322,7 @@ func (s *Scanner) Step(ctx context.Context, id int64) error {
 		if cur.Status != j.Status || cur.CursorMsgID != j.CursorMsgID {
 			return store.ErrStale
 		}
-		m := poller.Merge{Source: a, Rule: p.Rule, GlobalRouting: s.GlobalRouting, AllowedRoots: s.AllowedRoots, JobID: id}
+		m := poller.Merge{Source: a, Rule: p.Rule, GlobalRouting: s.GlobalRouting, AllowedRoots: s.allowedRoots(), JobID: id}
 		end := hi == j.UpperBoundMsgID
 		if e = m.Apply(tx, msgs, end, time.Now().Unix()); e != nil {
 			return e

@@ -121,7 +121,7 @@ func (s *Server) executeCompletionAction(ctx context.Context, rule store.Complet
 		defer s.reorgMu.Unlock()
 		s.mu.RLock()
 		routing := s.effectiveGlobalRouting()
-		roots := append([]string{}, s.cfg.AllowedRoots...)
+		roots := s.allowedRoots()
 		s.mu.RUnlock()
 		res, err := media.ReorgWithOptions(ctx, s.db, media.ReorgOptions{
 			GlobalRouting: routing, AllowedRoots: roots, DryRun: true,

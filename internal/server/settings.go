@@ -125,13 +125,14 @@ func (s *Server) loadSettings() error {
 			if s.settings.LargeFileMB < 0 {
 				s.settings.LargeFileMB = 300
 			}
+			roots := s.allowedRoots()
 			if s.cfg.DefaultTarget != "" {
 				if s.settings.DefaultTarget == "" {
 					s.settings.DefaultTarget = s.cfg.DefaultTarget
-				} else if _, err := config.ValidateAllowedPath(s.settings.DefaultTarget, s.cfg.AllowedRoots); err != nil {
+				} else if _, err := config.ValidateAllowedPath(s.settings.DefaultTarget, roots); err != nil {
 					s.settings.DefaultTarget = s.cfg.DefaultTarget
-				} else if err := config.ProbeWritable(s.settings.DefaultTarget, s.cfg.AllowedRoots); err != nil &&
-					config.ProbeWritable(s.cfg.DefaultTarget, s.cfg.AllowedRoots) == nil {
+				} else if err := s.probeWritable(s.settings.DefaultTarget, roots); err != nil &&
+					s.probeWritable(s.cfg.DefaultTarget, roots) == nil {
 					s.settings.DefaultTarget = s.cfg.DefaultTarget
 				}
 			}
@@ -185,11 +186,12 @@ func ffmpegVersion(ctx context.Context, path string) string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "-version")
 	childproc.Configure(cmd)
-	b, e := cmd.Output()
-	if e != nil {
+	var output strings.Builder
+	cmd.Stdout = &output
+	if e := childproc.Run(cmd); e != nil {
 		return ""
 	}
-	f := strings.Fields(string(b))
+	f := strings.Fields(output.String())
 	if len(f) < 3 || f[0] != "ffmpeg" || f[1] != "version" {
 		return ""
 	}
@@ -208,11 +210,12 @@ func (s *Server) validateGlobalRouting(r *ruleengine.RoutingConfig) error {
 	if e := norm.Validate(); e != nil {
 		return e
 	}
+	roots := s.allowedRoots()
 	for i := range norm.Rules {
 		if td := norm.Rules[i].Target.TargetDir; td != "" {
-			real, err := config.ValidateAllowedPath(td, s.cfg.AllowedRoots)
+			real, err := config.ValidateAllowedPath(td, roots)
 			if err == nil {
-				err = config.ProbeWritable(real, s.cfg.AllowedRoots)
+				err = s.probeWritable(real, roots)
 			}
 			if err != nil {
 				return err
@@ -282,9 +285,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if v.DefaultTarget != "" {
-		p, e := config.ValidateAllowedPath(v.DefaultTarget, s.cfg.AllowedRoots)
+		roots := s.allowedRoots()
+		p, e := config.ValidateAllowedPath(v.DefaultTarget, roots)
 		if e == nil {
-			e = config.ProbeWritable(p, s.cfg.AllowedRoots)
+			e = s.probeWritable(p, roots)
 		}
 		if e != nil {
 			fail(w, 400, e)
@@ -363,7 +367,7 @@ func (s *Server) reorgArchive(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.RLock()
 	routing := s.effectiveGlobalRouting()
-	roots := append([]string{}, s.cfg.AllowedRoots...)
+	roots := s.allowedRoots()
 	s.mu.RUnlock()
 
 	var validatedGlobal ruleengine.RoutingConfig

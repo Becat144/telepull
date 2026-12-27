@@ -283,6 +283,7 @@ func (s *Server) validateSource(a *store.Source) error {
 	if err = validateArchive(a.MediaMode, a.NamingTemplate, rule); err != nil {
 		return err
 	}
+	roots := s.allowedRoots()
 	if strings.TrimSpace(a.RoutingRulesJSON) != "" {
 		rc, err := ruleengine.ParseSourceRouting(a.RoutingRulesJSON)
 		if err != nil {
@@ -290,9 +291,9 @@ func (s *Server) validateSource(a *store.Source) error {
 		}
 		for i := range rc.Rules {
 			if td := rc.Rules[i].Target.TargetDir; td != "" {
-				realTD, err := config.ValidateAllowedPath(td, s.cfg.AllowedRoots)
+				realTD, err := config.ValidateAllowedPath(td, roots)
 				if err == nil {
-					err = config.ProbeWritable(realTD, s.cfg.AllowedRoots)
+					err = s.probeWritable(realTD, roots)
 				}
 				if err != nil {
 					return err
@@ -304,12 +305,12 @@ func (s *Server) validateSource(a *store.Source) error {
 			a.RoutingRulesJSON = string(b)
 		}
 	}
-	real, err := config.ValidateAllowedPath(a.TargetDir, s.cfg.AllowedRoots)
+	real, err := config.ValidateAllowedPath(a.TargetDir, roots)
 	if err != nil {
 		return err
 	}
 	a.TargetDir = real
-	return config.ProbeWritable(real, s.cfg.AllowedRoots)
+	return s.probeWritable(real, roots)
 }
 
 func (s *Server) removeSource(w http.ResponseWriter, r *http.Request) {
@@ -388,19 +389,21 @@ func (s *Server) posterDir(src store.Source) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root, err := config.ValidateAllowedPath(src.TargetDir, s.cfg.AllowedRoots)
+	// 通过根句柄逐级创建/打开频道目录，拒绝任何符号链接替换，杜绝海报写入跳出授权根。
+	roots := s.allowedRoots()
+	dir, err := s.mkdirAllAllowed(filepath.Join(src.TargetDir, title), 0755)
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(root, title)
-	if err = os.Mkdir(dir, 0755); err != nil && !errors.Is(err, os.ErrExist) {
+	h, err := s.openAllowedDir(dir, roots)
+	if err != nil {
 		return "", err
 	}
-	real, err := config.ValidateAllowedPath(dir, []string{root})
-	if err != nil || real != dir {
-		return "", errors.New("频道目录不允许使用符号链接")
-	}
-	if fi, err := os.Lstat(filepath.Join(dir, "poster.jpg")); err == nil && !fi.Mode().IsRegular() || err != nil && !os.IsNotExist(err) {
+	defer h.Close()
+	// 通过已打开句柄核对 poster.jpg 不是重解析点/链接（Lstat 仅作辅助）
+	if fi, lerr := os.Lstat(filepath.Join(dir, "poster.jpg")); lerr == nil && (!fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0) {
+		return "", errors.New("海报路径不可用")
+	} else if lerr != nil && !errors.Is(lerr, os.ErrNotExist) {
 		return "", errors.New("海报路径不可用")
 	}
 	return dir, nil

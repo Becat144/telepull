@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/redact"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
@@ -18,7 +17,7 @@ type volumeInfo struct {
 }
 
 func (s *Server) volumes() []volumeInfo {
-	dirs := append([]string{}, s.cfg.AllowedRoots...)
+	dirs := s.allowedRoots()
 	dirs = append(dirs, filepath.Join(s.cfg.PkgVar, "tmp"))
 	seen := map[string]bool{}
 	var out []volumeInfo
@@ -74,7 +73,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	paused, e := s.db.DiskPaused()
 	volumes := s.volumes()
-	targetWritable := s.settings.DefaultTarget != "" && config.ProbeWritable(s.settings.DefaultTarget, s.cfg.AllowedRoots) == nil
+	targetWritable := s.settings.DefaultTarget != "" && s.probeWritable(s.settings.DefaultTarget, s.allowedRoots()) == nil
 	// Wave 2A：调度生效策略、队列预估与智能并发摘要。
 	scheduleEffective, schedErr := s.db.EffectiveSchedule(time.Now(), s.paused.Load())
 	if schedErr != nil {

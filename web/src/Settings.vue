@@ -3,10 +3,13 @@ import { ask } from './confirm'
 import { computed, ref, watch } from 'vue'
 import {
   Bell, ChevronDown, Copy, Crown, FileText, Filter, Gauge, Link2,
-  LockKeyhole, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2,
+  LockKeyhole, Monitor, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2,
 } from 'lucide-vue-next'
-import { api, appUrl, notify, post, refresh, run, signOut, transportSecure } from './api'
-import { defaultRoutingConfig, type QuickTokenStatus, type Settings } from './models'
+import {
+  api, appUrl, auth, desktopSetCloseAction, desktopState, notify, post, refresh, run, signOut, transportSecure,
+} from './api'
+import { defaultRoutingConfig, type DesktopCloseAction, type DesktopState, type QuickTokenStatus, type Settings } from './models'
+import { isDesktop, isFnos } from './platform'
 import PageTabs, { type PageTabItem } from './PageTabs.vue'
 import Directory from './Directory.vue'
 import Layout from './Layout.vue'
@@ -46,6 +49,45 @@ const freshSecret = ref('')
 
 const webhookEndpoint = computed(() => location.origin + appUrl('api/quick-download/webhook'))
 
+// 桌面免密自动登录态：首启随机口令模式下首次设密无需旧密码，设密成功后自动退出免密态
+const initialDesktopLock = computed(() => Boolean(auth.value?.desktop && auth.value?.desktop_auto_login))
+
+// ===================== 桌面窗口与托盘 =====================
+const desktopInfo = ref<DesktopState>()
+const desktopCloseAction = ref<DesktopCloseAction>('hide')
+const desktopBusy = ref(false)
+const closeActionOptions: { value: DesktopCloseAction; label: string; desc: string }[] = [
+  { value: 'hide', label: '最小化到系统托盘继续后台下载（推荐）', desc: '关闭窗口后下载任务继续运行，托盘图标可随时唤醒主窗口。' },
+  { value: 'quit', label: '直接退出 TelePull', desc: '关闭窗口即退出程序，未完成的下载任务会被暂停。' },
+]
+// 仅在宿主确认托盘已就绪后展示最小化选项。
+const trayAvailable = computed(() => desktopInfo.value?.tray_available === true)
+const desktopSectionLoaded = ref(false)
+
+async function loadDesktopState() {
+  if (desktopSectionLoaded.value || !isDesktop.value) return
+  await run(async () => {
+    const s = await desktopState()
+    desktopSectionLoaded.value = true
+    desktopInfo.value = s
+    desktopCloseAction.value = s.close_action
+  })
+}
+
+async function setCloseAction(action: DesktopCloseAction) {
+  if (desktopBusy.value || desktopCloseAction.value === action) return
+  desktopBusy.value = true
+  await run(async () => {
+    desktopInfo.value = await desktopSetCloseAction(action)
+    desktopCloseAction.value = action
+  }, action === 'hide' ? '关闭按钮已设为最小化到系统托盘' : '关闭按钮已设为直接退出')
+  desktopBusy.value = false
+}
+
+const cspHeading = computed(() => isFnos.value
+  ? '高级 · 飞牛桌面内嵌访问（CSP 可信来源）'
+  : '高级 · 反向代理内嵌访问（CSP 可信来源）')
+
 async function loadSection(sec: Section) {
   if ((sec === 'download' || sec === 'security') && !values.value) {
     await run(async () => {
@@ -69,7 +111,7 @@ async function loadSection(sec: Section) {
   }
 }
 
-watch(() => props.section, sec => { void loadSection(sec) }, { immediate: true })
+watch(() => props.section, sec => { void loadSection(sec); if (sec === 'security') void loadDesktopState() }, { immediate: true })
 
 const activePreset = computed(() => {
   if (!values.value) return undefined
@@ -184,7 +226,8 @@ async function logout(all: boolean) {
   await run(async () => {
     if (!all && password.value !== confirmPassword.value) throw new Error('两次新密码输入不一致')
     if (all) await post('auth/logout-all')
-    else await post('auth/password', { old_password: current.value, new_password: password.value })
+    // 桌面免密自动登录态下首次设密：old_password 传空字符串即可，无需旧密码
+    else await post('auth/password', { old_password: initialDesktopLock.value ? '' : current.value, new_password: password.value })
     signOut()
   }, all ? '已退出全部设备' : '密码已修改，请重新登录')
   busy.value = false
@@ -305,7 +348,7 @@ async function logout(all: boolean) {
               {{ tokenStatus.enabled ? '已启用 · ' + tokenStatus.hint : '未启用' }}
             </span>
           </div>
-          <small>供 iOS 快捷指令、Android HTTP Shortcuts 或浏览器脚本一键向飞牛推送 Telegram 视频链接（仅限入队权限，无法读写系统设置）。</small>
+          <small>供 iOS 快捷指令、Android HTTP Shortcuts 或浏览器脚本一键向 TelePull 推送 Telegram 视频链接（仅限入队权限，无法读写系统设置）。</small>
 
           <div v-if="freshSecret" class="notice ok stack tight">
             <div class="row split">
@@ -338,28 +381,38 @@ async function logout(all: boolean) {
           <div class="panel-head">
             <h2 class="heading-with-icon"><LockKeyhole />管理员密码与登录会话</h2>
           </div>
-          <label>当前密码<input v-model="current" autocomplete="current-password" type="password" required></label>
+          <template v-if="initialDesktopLock">
+            <div class="notice ok">
+              当前处于桌面免密自动登录模式。设置自定义密码后将启用启动密码锁，下次启动 TelePull 时需输入该密码。
+            </div>
+          </template>
+          <template v-else>
+            <label>当前密码<input v-model="current" autocomplete="current-password" type="password" required></label>
+          </template>
           <label>新密码<input v-model="password" autocomplete="new-password" type="password" required></label>
           <label>确认新密码<input v-model="confirmPassword" autocomplete="new-password" type="password" required></label>
           <small>修改密码后所有设备将退出并需重新登录。</small>
           <div class="row split end-block">
             <button class="btn-danger" type="button" :disabled="busy" @click="logout(true)">退出全部设备</button>
-            <button class="primary" :disabled="busy">修改密码</button>
+            <button class="primary" :disabled="busy">{{ initialDesktopLock ? '设置密码并启用启动密码锁' : '修改密码' }}</button>
           </div>
         </form>
       </div>
 
       <details class="disclosure-panel" :open="originsCount > 0">
         <summary>
-          <span class="heading-with-icon"><ShieldCheck />高级 · 飞牛桌面内嵌访问（CSP 可信来源）</span>
+          <span class="heading-with-icon"><ShieldCheck />{{ cspHeading }}</span>
           <span class="summary-meta">
             <span>{{ originsCount > 0 ? `已配置 ${originsCount} 个来源` : '默认仅允许同源内嵌' }}</span>
             <ChevronDown class="disclosure-chevron" />
           </span>
         </summary>
         <form class="stack" @submit.prevent="save">
-          <label>可信来源（每行一个完整来源，包含协议和非默认端口）
+          <label v-if="isFnos">可信来源（每行一个完整来源，包含协议和非默认端口）
             <textarea v-model="origins" rows="4" placeholder="https://nas.example.com:5667" />
+          </label>
+          <label v-else>可信来源（每行一个完整来源，包含协议和端口；用于允许反向代理等来源内嵌管理台）
+            <textarea v-model="origins" rows="4" placeholder="https://telepull.example.com" />
           </label>
           <div class="row split">
             <small v-if="originsDirty" class="warning">有未保存的可信来源修改</small>
@@ -367,6 +420,39 @@ async function logout(all: boolean) {
             <button class="primary" :disabled="busy || !values">保存可信来源</button>
           </div>
         </form>
+      </details>
+      <details v-if="isDesktop" class="disclosure-panel">
+        <summary>
+          <span class="heading-with-icon"><Monitor />桌面窗口与托盘</span>
+          <span class="summary-meta">
+            <span>{{ trayAvailable ? (desktopCloseAction === 'hide' ? '关闭最小化到托盘' : '关闭直接退出') : '关闭即安全退出' }}</span>
+            <ChevronDown class="disclosure-chevron" />
+          </span>
+        </summary>
+        <div class="stack">
+          <div v-if="trayAvailable" class="choice-grid">
+            <label
+              v-for="opt in closeActionOptions"
+              :key="opt.value"
+              class="choice-card"
+              :class="{ chosen: desktopCloseAction === opt.value }"
+            >
+              <input
+                type="radio"
+                name="desktop-close-action"
+                :checked="desktopCloseAction === opt.value"
+                :disabled="desktopBusy"
+                @change="setCloseAction(opt.value)"
+              >
+              <div>
+                <strong>{{ opt.label }}</strong>
+                <small>{{ opt.desc }}</small>
+              </div>
+            </label>
+          </div>
+          <small v-else>当前系统平台关闭主窗口时将安全停止后台任务并退出 TelePull。</small>
+          <small v-if="trayAvailable">更改立即生效并保存，无需手动保存。</small>
+        </div>
       </details>
       <ConfigBackupPanel />
     </div>

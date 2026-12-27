@@ -3,9 +3,12 @@ package proxy
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/tg-fnos-dl/tg-fnos-dl/internal/childproc"
 )
 
 const (
@@ -78,7 +81,8 @@ func (execProcessRunner) Start(ctx context.Context, core Core, config []byte) (m
 	cmd.Stdout = &boundedBuffer{limit: 1024}
 	cmd.Stderr = stderr
 
-	if err := cmd.Start(); err != nil {
+	wait, err := childproc.Start(cmd)
+	if err != nil {
 		cancel()
 		stderr.Clear()
 		return nil, wrapError(CodeCoreStartFailed, "代理核心进程启动失败", err)
@@ -91,7 +95,7 @@ func (execProcessRunner) Start(ctx context.Context, core Core, config []byte) (m
 		done:   make(chan struct{}),
 	}
 	go func() {
-		err := cmd.Wait()
+		err := wait()
 		mp.mu.Lock()
 		mp.err = err
 		mp.summary = classifySingBoxError(mp.stderr.String())
@@ -167,17 +171,19 @@ func (p *execManagedProc) Stop(gracefulTimeout time.Duration) error {
 	default:
 	}
 
-	_ = sendGracefulTerm(p.cmd)
-
-	timer := time.NewTimer(gracefulTimeout)
-	defer timer.Stop()
-
-	select {
-	case <-p.done:
+	if err := sendGracefulTerm(p.cmd); isGracefulTermUnsupported(err) || errors.Is(err, os.ErrProcessDone) {
 		p.cancel()
-		return nil
-	case <-timer.C:
-		p.cancel()
+	} else {
+		timer := time.NewTimer(gracefulTimeout)
+		defer timer.Stop()
+
+		select {
+		case <-p.done:
+			p.cancel()
+			return nil
+		case <-timer.C:
+			p.cancel()
+		}
 	}
 
 	killTimer := time.NewTimer(defaultForceKillTimeout)

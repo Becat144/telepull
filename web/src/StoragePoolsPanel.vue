@@ -4,6 +4,7 @@ import {
   ArrowDown, ArrowUp, Layers, Plus, RefreshCw, Sparkles, Trash2,
 } from 'lucide-vue-next'
 import { api, bytes, notify, post, put, run } from './api'
+import { currentPlatform, examplePath } from './platform'
 import type { StoragePoolView } from './models'
 
 interface MemberDraft {
@@ -209,7 +210,7 @@ onMounted(() => { void loadPools() })
               </div>
               <div class="grid2 member-inputs">
                 <label>目标根目录
-                  <input v-model.trim="m.path" placeholder="/vol1/downloads">
+                  <input v-model.trim="m.path" :placeholder="examplePath(currentPlatform, 'download')">
                 </label>
                 <div class="grid2">
                   <label>子目录（可选）

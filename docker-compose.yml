@@ -1,0 +1,124 @@
+# =============================================================================
+# TelePull · Telegram 视频下载器 —— Docker Compose 标准生产编排（开箱即用）
+#
+# 使用方法：
+#   1. 将本文件放在任意工作目录（如 /opt/telepull/），并保证同级存在
+#      ./data（状态数据）与 ./downloads（下载目录）两个子目录；
+#      安全建议：先收紧状态目录权限 —— chmod 700 ./data
+#      （/data 内含 Telegram 会话、secret.key 与数据库，应仅属主可读）；
+#   2. 执行 `docker compose up -d` 启动；
+#   3. 浏览器访问 http://NAS-IP:18880/ 完成首次初始化（设置管理员密码）。
+#
+# 默认使用 GHCR 官方发布镜像（支持 linux/amd64 与 linux/arm64 双架构）。
+# 轻量版（不含内置 sing-box 代理核心，体积更小）请改用：
+#   image: ghcr.io/becat144/telepull:lite
+# =============================================================================
+
+services:
+  telepull:
+    # ---- 镜像 ----
+    # :latest —— 标准版，内置 tdl + sing-box 代理核心 + ffmpeg 封面截帧（推荐）
+    # :lite   —— 轻量版，不含 sing-box（可用 SING_BOX_BIN 环境变量外挂，见 docs/docker-guide.md）
+    image: ghcr.io/becat144/telepull:latest
+
+    # ---- 本地源码构建（可选）----
+    # 如需从仓库源码自行构建镜像，注释掉上面的 image 行，改为启用以下 build 配置：
+    #   target: full —— 对应标准版（内置 sing-box）；target: lite —— 对应轻量版
+    # build:
+    #   context: .
+    #   target: full
+
+    container_name: telepull
+    restart: unless-stopped
+
+    # ---- 端口映射 ----
+    # Web 管理台固定监听容器内 18880 端口；如宿主机端口冲突，改为 "18881:18880"
+    # ⚠ 安全提示：切勿将 18880 直接暴露公网；请用防火墙仅放行可信局域网网段，
+    #   或经 HTTPS 反向代理访问（首次初始化的密码设置页同样受此保护）。
+    #   无头服务器上若仅需本机/反向代理访问，可改为 "127.0.0.1:18880:18880"
+    #   仅绑定宿主机回环（NAS 场景需从局域网其他设备访问，故默认不绑回环）。
+    ports:
+      - "18880:18880"
+
+    # ---- 目录挂载 ----
+    # /data       —— 私有状态卷：SQLite 数据库、secret.key、Telegram 会话(tdl_home)、日志
+    #                【务必持久化并定期备份，升级/重建容器不丢失账号与订阅配置】
+    # /downloads  —— 默认下载目录；如需分流到其他媒体目录，额外追加挂载即可
+    volumes:
+      - ./data:/data
+      - ./downloads:/downloads
+
+    # ---- 共享内存 ----
+    # 供 Google Drive「边下载边上传」的 /dev/shm 内存滚动缓存直传使用；
+    # 默认 256 MB 为推荐上限，未启用该功能时保持默认即可，无需修改
+    shm_size: "256m"
+
+    environment:
+      # ---- 基础权限与时区 ----
+      # PUID / PGID：容器内运行用户/组 ID，请改为宿主机上拥有媒体目录读写权限的用户
+      #   （SSH 执行 `id 用户名` 查看，NAS 权限冲突排查见 docs/docker-guide.md）
+      - PUID=1000
+      - PGID=1000
+      # UMASK：新建目录/文件的默认权限掩码（022 = 目录 755 / 文件 644）
+      # ⚠ 安全加固（可选）：/data 内含 Telegram 会话与 secret.key 等敏感数据，
+      #   单用户独占的 NAS/服务器可改为 UMASK=077（目录 700 / 文件 600，属主独享）；
+      #   默认 022 是为了让 Emby / Jellyfin 等以其他用户运行的媒体服务器能读取
+      #   下载产物（海报、.nfo）——两者取舍请按你的媒体库共享方式决定。
+      - UMASK=022
+      # TZ：容器时区，影响日志时间戳与定时任务
+      - TZ=Asia/Shanghai
+
+      # ---- 下载目录白名单 ----
+      # 授权容器内可写入的绝对路径（与管理台「浏览目录」可见范围一致）。
+      # 挂载多个媒体目录时用英文冒号分隔，例如：
+      #   TRIM_DATA_SHARE_PATHS=/downloads:/media/emby:/media/movies
+      - TRIM_DATA_SHARE_PATHS=/downloads
+
+      # ---- 可选：管理员密码 ----
+      # 首启安全说明：未设置 ADMIN_PASSWORD 且从非本机回环访问时，
+      # 管理台首启需输入 `docker logs telepull` 打印的一次性初始化令牌（setup.token）。
+      # 设置后首次启动直接使用该密码，跳过 Web 首启初始化；不设置则在网页上首次设置。
+      # - ADMIN_PASSWORD=你的强密码
+      # 更安全的做法：密码放入文件（Docker Secret 或普通挂载文件），而非环境变量明文
+      # - ADMIN_PASSWORD_FILE=/run/secrets/telepull_admin_password
+
+      # ---- 可选：内置自签 HTTPS ----
+      # true 时在容器内启用临时自签 HTTPS（仅建议内网测试，公网请用反向代理 + 可信证书）
+      # - TLS_AUTO_SELF_SIGNED=false
+
+      # ---- 可选：监听地址 ----
+      # 默认监听容器内所有网卡；除非已配置本机反向代理，否则请勿改为 127.0.0.1
+      # - LISTEN_ADDR=0.0.0.0
+
+# =============================================================================
+# 场景 B：network_mode: host 旁路/宿主机代理直连示例
+#
+# 适用场景：代理（Clash / sing-box / v2ray 等）运行在宿主机或旁路由上，
+# 希望容器直接共享宿主机网络栈、免端口映射访问，或在代理软件中
+# 更方便地放行容器流量。
+#
+# 用法：注释掉上面 services.telepull 的 ports 段与下面的 network_mode
+# 二选一，然后在 environment 中把代理地址指向宿主机本机回环，
+# 并在管理台「账号与连接 → 网络与代理」填写，例如：
+#   socks5://127.0.0.1:1080  或  http://127.0.0.1:7890
+#
+# ⚠ host 模式下端口映射(ports)无效，服务直接占用宿主机 18880 端口；
+#   且容器共享宿主机网络命名栈，请自行评估防火墙放行范围。
+#
+#   services:
+#     telepull:
+#       image: ghcr.io/becat144/telepull:latest
+#       container_name: telepull
+#       restart: unless-stopped
+#       network_mode: host          # ← 与 ports 二选一
+#       volumes:
+#         - ./data:/data
+#         - ./downloads:/downloads
+#       shm_size: "256m"
+#       environment:
+#         - PUID=1000
+#         - PGID=1000
+#         - UMASK=022
+#         - TZ=Asia/Shanghai
+#         - TRIM_DATA_SHARE_PATHS=/downloads
+# =============================================================================

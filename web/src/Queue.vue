@@ -8,6 +8,7 @@ import {
   Search, ShieldCheck, Square, Timer, Trash2, Wand2, X,
 } from 'lucide-vue-next'
 import { api, appUrl, bytes, bytesFixed, dashboard, duration, errorText, live, notify, onPush, percent, post, put, query, rate, refresh, repeat, RequestError, run, usePage, when } from './api'
+import { appEyebrow, currentMediaServerLabel, currentPlatform } from './platform'
 import type {
   CompletionActionKind, CompletionActionRule, CompletionTrigger, QueueEstimate, QueueOrderConfig,
   QueueOrderMode, ReorgSummary, RecoveryStateView, Task, TaskGroupSummary,
@@ -488,7 +489,7 @@ async function confirmDeleteRecords() {
 
 async function clearAllCompletedRecords() {
   if (busy.value) return
-  if (!await ask('确定清空所有已完成任务列表记录？（仅清理列表记录，不会删除已归档到飞牛影视的视频文件）')) return
+  if (!await ask(`确定清空所有已完成任务列表记录？（仅清理列表记录，不会删除已归档到${currentMediaServerLabel.value}的视频文件）`)) return
   busy.value = true
   await run(async () => {
     const res = await post<{ affected: number }>('tasks/batch', { action: 'clear_completed', ids: [] })
@@ -1041,7 +1042,7 @@ repeat(() => {
   <div class="stack" :class="{ 'page-view': !embedded }" @click="openMenuId = null">
     <div v-if="!embedded" class="page-head">
       <div>
-        <span class="eyebrow">飞牛应用 · 任务调度</span>
+        <span class="eyebrow">{{ appEyebrow(currentPlatform) }} · 任务调度</span>
         <h2>下载队列</h2>
       </div>
       <div class="hub-actions">

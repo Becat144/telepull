@@ -3,6 +3,7 @@ import { ask } from './confirm'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Bookmark, ChevronDown, ChevronRight, FileDiff, Hash, HeartPulse, History, Library, MessageSquare, Pencil, Plus, Radio, RefreshCw, Search, ShieldAlert, Trash2, Users, X } from 'lucide-vue-next'
 import { api, duration, notify, onPush, post, put, query, refresh, repeat, run, usePage, when } from './api'
+import { appEyebrow, currentPlatform } from './platform'
 import {
   defaultRoutingConfig, layouts,
   type AdPolicy, type Dialog, type Page, type ReorgSummary, type ReplyConfig, type RoutingConfig, type Rule, type SenderSummary, type Settings, type Source, type SourceHealthView, type SourceScope,
@@ -499,7 +500,7 @@ defineExpose({ add, reload, getPeerKeys })
   <div class="stack" :class="{ 'page-view': !props.embedded }">
     <div v-if="!props.embedded" class="page-head">
       <div>
-        <span class="eyebrow">飞牛应用 · 自动监听与 #标签 分流</span>
+        <span class="eyebrow">{{ appEyebrow(currentPlatform) }} · 自动监听与 #标签 分流</span>
         <h2>已订阅对话</h2>
       </div>
       <div class="row head-buttons">

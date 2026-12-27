@@ -38,6 +38,25 @@ def digest(path, algorithm="sha256"):
     return binary_assets.digest(path, algorithm=algorithm)
 
 
+def require_webdist():
+    """强制校验前端构建产物非空，防止打出返回 HTTP 503 的空壳安装包。"""
+    webdist = ROOT / "internal" / "server" / "webdist"
+    index_file = webdist / "index.html"
+    if not index_file.is_file() or index_file.is_symlink():
+        raise ValueError(f"缺少前端构建产物 {index_file}，请先构建 web 前端")
+    static_assets = [
+        path
+        for path in webdist.rglob("*")
+        if path.is_file()
+        and not path.is_symlink()
+        and path != index_file
+        and path.name not in (".gitkeep", ".DS_Store", "Thumbs.db")
+    ]
+    if not static_assets:
+        raise ValueError(f"前端构建产物目录缺少静态资源文件: {webdist}")
+    return webdist
+
+
 def prepare(stage, arch, version):
     # 只刷新固定的构建目录，不允许路径重定向到外部。
     if stage.resolve() != ROOT / "dist" / ("stage-" + arch):
@@ -168,6 +187,7 @@ def main():
     npm = "npm.cmd" if os.name == "nt" else "npm"
     for task in ("typecheck", "build"):
         subprocess.run([npm, "run", task], cwd=ROOT / "web", check=True)
+    require_webdist()
     commit = "unknown"
     if shutil.which("git"):
         rev = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, capture_output=True, text=True)

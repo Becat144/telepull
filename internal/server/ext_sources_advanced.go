@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/google/uuid"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/config"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/engine"
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/poller"
@@ -265,7 +265,7 @@ func (s *Server) scanSourceReplies(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	baseRule := s.settings.Rule
 	globalRouting := s.effectiveGlobalRouting()
-	allowedRoots := slices.Clone(s.cfg.AllowedRoots)
+	allowedRoots := slices.Clone(s.allowedRoots())
 	s.mu.RUnlock()
 	rule, err := baseRule.WithOverrides([]byte(source.FilterRulesJSON))
 	if err != nil {
@@ -590,7 +590,7 @@ func (s *Server) applyMessageRevision(w http.ResponseWriter, r *http.Request) {
 	case "update_pending":
 		s.mu.RLock()
 		globalRouting := s.effectiveGlobalRouting()
-		allowedRoots := slices.Clone(s.cfg.AllowedRoots)
+		allowedRoots := slices.Clone(s.allowedRoots())
 		s.mu.RUnlock()
 		err = s.db.Write(r.Context(), func(tx *store.Tx) error {
 			task, e := tx.LatestTaskByPeerMsg(revision.AccountID, revision.PeerKey, revision.MsgID)
@@ -689,9 +689,9 @@ type sourceImportOptions struct {
 
 // sourceImportItem 与前端 SourceImportPreviewItem 一一对应。
 type sourceImportItem struct {
-	PeerKey           string       `json:"peer_key"`
-	Title             string       `json:"title"`
-	Username          string       `json:"username,omitempty"`
+	PeerKey           string `json:"peer_key"`
+	Title             string `json:"title"`
+	Username          string `json:"username,omitempty"`
 	PeerType          string `json:"peer_type,omitempty"`
 	RawPeerID         int64  `json:"raw_peer_id,omitempty"`
 	TDLChatArg        string `json:"tdl_chat_arg,omitempty"`
@@ -737,7 +737,7 @@ func (s *Server) previewSourceImport(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("补扫条数应在 0 至 5000 之间"))
 		return
 	}
-	target, err := config.ValidateAllowedPath(strings.TrimSpace(input.TargetDir), s.cfg.AllowedRoots)
+	target, err := config.ValidateAllowedPath(strings.TrimSpace(input.TargetDir), s.allowedRoots())
 	if err != nil {
 		fail(w, 400, err)
 		return
@@ -829,7 +829,7 @@ func (s *Server) previewSourceImport(w http.ResponseWriter, r *http.Request) {
 		}
 		if item.Action != "skip" {
 			usedDirs[itemTarget] = true
-			real, err := wave2b2ProbePreviewDir(itemTarget, s.cfg.AllowedRoots)
+			real, err := s.wave2b2ProbePreviewDir(itemTarget, s.allowedRoots())
 			if err != nil {
 				item.Action, item.Valid, item.Error = "error", false, redact.RedactString(err.Error())
 				item.TargetDir, item.ResolvedTargetDir = itemTarget, itemTarget
@@ -874,27 +874,18 @@ func wave2b2UniqueDir(base string, dialog store.Dialog, used map[string]bool) st
 }
 
 // wave2b2ProbePreviewDir 在预览阶段只读校验授权范围与最近已存在父目录的可写性，不提前建目录。
-func wave2b2ProbePreviewDir(target string, allowedRoots []string) (string, error) {
+func (s *Server) wave2b2ProbePreviewDir(target string, allowedRoots []string) (string, error) {
 	real, err := config.ValidateAllowedPath(target, allowedRoots)
 	if err != nil {
 		return "", err
 	}
-	probe := real
-	for {
-		fi, statErr := os.Stat(probe)
-		if statErr == nil {
-			if !fi.IsDir() {
-				return "", errors.New("目标路径已存在但不是目录")
-			}
-			break
-		}
-		parent := filepath.Dir(probe)
-		if !errors.Is(statErr, os.ErrNotExist) || parent == probe {
-			return "", statErr
-		}
-		probe = parent
+	// 沿已验证句柄向上定位最近已存在祖先并直接在句柄上探测可写性，避免路径被替换后 Stat/探测到外部目录。
+	probe, err := s.openExistingAncestor(real, allowedRoots)
+	if err != nil {
+		return "", err
 	}
-	if err := config.ProbeWritable(probe, allowedRoots); err != nil {
+	defer probe.Close()
+	if err := probeHandle(probe, ".tg-fnos-dl-probe-"+uuid.NewString()); err != nil {
 		return "", err
 	}
 	return real, nil
@@ -955,15 +946,10 @@ func (s *Server) commitSourceImport(w http.ResponseWriter, r *http.Request) {
 				receiptItems = append(receiptItems, entry)
 				continue
 			}
-			real, err := config.ValidateAllowedPath(payload.ResolvedTargetDir, s.cfg.AllowedRoots)
+			// 在已验证身份的根句柄下逐级创建目录，避免 ValidateAllowedPath 与 MkdirAll 之间的 TOCTOU 窗口。
+			real, err := s.mkdirAllAllowed(payload.ResolvedTargetDir, 0755)
 			if err == nil {
-				err = os.MkdirAll(real, 0755)
-			}
-			if err == nil {
-				real, err = config.ValidateAllowedPath(real, s.cfg.AllowedRoots)
-			}
-			if err == nil {
-				err = config.ProbeWritable(real, s.cfg.AllowedRoots)
+				err = s.probeWritable(real, s.allowedRoots())
 			}
 			if err != nil {
 				failed++

@@ -1,0 +1,44 @@
+# Version control & editor metadata
+.git
+.github
+.agents
+.vscode
+.idea
+
+# Build outputs & packaged archives
+/bin/
+/dist/
+/*.fpk
+/*.spk
+/*.zip
+/*.dmg
+/tg-fnos-dl
+/tg-fnos-dl.exe
+/server.exe
+*.test
+*.test.exe
+/fpk/app/bin/
+/spk/package/
+/cmd/desktop/
+
+# Frontend build caches (rebuilt cleanly inside web-builder stage)
+/web/node_modules/
+/web/dist/
+/internal/server/webdist/*
+!/internal/server/webdist/.gitkeep
+
+# Local runtime state, secrets, logs & docs
+/.localdata/
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+*.env
+.env.build
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+/docs/
+/design-system/

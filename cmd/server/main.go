@@ -31,12 +31,12 @@ import (
 )
 
 var (
-	version   = "2.0.0"
+	version   = "2.5.6"
 	commit    string
 	buildTime string
 )
 
-const usage = "用法 tg-fnos-dl [serve | reorg [--dry-run] | reset-password [--stdin | --password 密码] | verify-tdl [--help] | version]"
+const usage = "用法 tg-fnos-dl [serve | healthcheck | reorg [--dry-run] | reset-password [--stdin | --password 密码] | verify-tdl [--help] | version]"
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -81,6 +81,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 		return err
 	case "version", "--version":
 		return printVersion(out)
+	case "healthcheck":
+		if len(args) != 0 {
+			return errors.New(usage)
+		}
+		return runHealthcheck(ctx, out)
 	case "verify-tdl":
 		return verifyTDL(ctx, args, out)
 	case "reset-password", "reorg":
@@ -138,6 +143,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 		if e = manager.ResetPassword(ctx, pw); e != nil {
 			return e
 		}
+		// 重置成功后清理尚未消费的首次初始化令牌文件，避免旧令牌继续被使用。
+		_ = os.Remove(filepath.Join(c.PkgVar, "setup.token"))
 		_, err = fmt.Fprintln(out, "管理员密码已重置，旧会话已失效。")
 		return err
 	}
@@ -159,6 +166,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 				return err
 			}
 		}
+		_ = os.Remove(filepath.Join(c.PkgVar, "setup.token"))
 	}
 	proxyState, err := proxy.LoadState(db, c.SecretKey)
 	if err != nil {

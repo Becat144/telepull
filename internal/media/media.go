@@ -129,7 +129,7 @@ func (g *Generator) frame(ctx context.Context, video, out string, at float64) er
 		cmd := exec.CommandContext(ctx, g.ffmpeg, "-nostdin", "-v", "error", "-ss", fmt.Sprintf("%.3f", at), "-i", video, "-frames:v", "1", "-q:v", "2", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
 		childproc.Configure(cmd)
 		cmd.Stdout = f
-		if e := cmd.Run(); e != nil {
+		if e := childproc.Run(cmd); e != nil {
 			return fmt.Errorf("截帧失败 %w", e)
 		}
 		if _, e := f.Seek(0, 0); e != nil {

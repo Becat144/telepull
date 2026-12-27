@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ArrowRight, Check, CheckCircle2, CloudDownload, FolderCheck, Globe, KeyRound, Link2, Search } from 'lucide-vue-next'
 import { api, bytes, dashboard, notify, post, refresh, run } from './api'
+import { currentMediaLibraryName } from './platform'
 import { layouts, type QuickLinkEntryResult, type QuickLinkItem, type Settings } from './models'
 import ProxyForm from './Proxy.vue'
 import Account from './Account.vue'
@@ -190,7 +191,7 @@ async function parseAndDownloadSample() {
 
       <div class="notice ok stack tight">
         <strong class="notice-title"><Link2 />媒体库添加指引</strong>
-        <small>视频将归档到 <code>{{ targetDir || dashboard?.onboarding?.target_dir || '已授权共享目录' }}</code>。在飞牛影视 / Emby / Jellyfin 中添加该目录的读取权限，并开启本地 NFO 元数据读取即可自动展示标题与海报。</small>
+        <small>视频将归档到 <code>{{ targetDir || dashboard?.onboarding?.target_dir || '已授权共享目录' }}</code>。在{{ currentMediaLibraryName }}中添加该目录的读取权限，并开启本地 NFO 元数据读取即可自动展示标题与海报。</small>
       </div>
 
       <div class="modal-footer">

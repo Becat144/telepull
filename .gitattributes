@@ -1,4 +1,6 @@
 *.sh text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
 fpk/cmd/* text eol=lf
 fpk/manifest text eol=lf
 fpk/THIRD_PARTY_LICENSES/* text eol=lf

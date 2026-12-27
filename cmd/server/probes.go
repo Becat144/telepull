@@ -275,7 +275,7 @@ func probeFrame(ctx context.Context, dir, custom, input string) (string, error) 
 	run := func(args ...string) error {
 		cmd := exec.CommandContext(ctx, ff, append([]string{"-nostdin", "-v", "error"}, args...)...)
 		childproc.Configure(cmd)
-		return cmd.Run()
+		return childproc.Run(cmd)
 	}
 	if input == "" {
 		input = filepath.Join(dir, "bench.mp4")

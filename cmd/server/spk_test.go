@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -35,17 +36,19 @@ func TestSPKInfo(t *testing.T) {
 		}
 		values[k] = v[1 : len(v)-1]
 	}
+	if !regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-\d+$`).MatchString(values["version"]) {
+		t.Fatalf("spk INFO version 必须为带构建号的语义化版本: %q", values["version"])
+	}
 	for k, want := range map[string]string{
-		"package":      "tg-syno-dl",
-		"version":      version + "-0001",
-		"displayname":  "TG 视频下载器",
-		"os_min_ver":   "7.0-40000",
-		"dsmuidir":     "ui",
-		"dsmappname":   "SYNO.SDS._ThirdParty.App.tg_syno_dl",
-		"adminport":    "18880",
-		"ctl_stop":     "yes",
-		"startable":    "yes",
-		"thirdparty":   "yes",
+		"package":     "tg-syno-dl",
+		"displayname": "TG 视频下载器",
+		"os_min_ver":  "7.0-40000",
+		"dsmuidir":    "ui",
+		"dsmappname":  "SYNO.SDS._ThirdParty.App.tg_syno_dl",
+		"adminport":   "18880",
+		"ctl_stop":    "yes",
+		"startable":   "yes",
+		"thirdparty":  "yes",
 	} {
 		if values[k] != want {
 			t.Errorf("INFO %s = %q, 期望 %q", k, values[k], want)

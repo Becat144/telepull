@@ -1,6 +1,9 @@
+//go:build linux || darwin
+
 package tdl
 
 import (
+	"context"
 	"io"
 	"os"
 	"os/exec"
@@ -9,12 +12,12 @@ import (
 	"github.com/creack/pty"
 )
 
-const enter = "\r"
+const defaultEnter = "\r"
 
 func allocated(info os.FileInfo) int64 { return info.Sys().(*syscall.Stat_t).Blocks * 512 }
 
-func runInteractive(cmd *exec.Cmd, s *loginSession, out io.Writer) error {
-	// 直接配置从端，保留 childproc 的 Setpgid 与 Pdeathsig，不使用会设置 Setsid 的 pty.Start。
+func runInteractive(_ context.Context, cmd *exec.Cmd, s *loginSession, out io.Writer) error {
+	// 直接配置从端，保留 childproc 的 Setpgid（及 Linux Pdeathsig），不使用会设置 Setsid 的 pty.Start。
 	master, slave, err := pty.Open()
 	if err != nil {
 		return err
@@ -28,6 +31,7 @@ func runInteractive(cmd *exec.Cmd, s *loginSession, out io.Writer) error {
 	cmd.Stdout = slave
 	cmd.Stderr = slave
 	s.mu.Lock()
+	s.enter = defaultEnter
 	s.stdin = master
 	s.mu.Unlock()
 	if err = cmd.Start(); err != nil {

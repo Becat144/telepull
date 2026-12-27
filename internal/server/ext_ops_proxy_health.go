@@ -1147,7 +1147,7 @@ func (s *Server) runIntegrityCheck(w http.ResponseWriter, r *http.Request) {
 	root := ""
 	if req.RootDir != "" {
 		var err error
-		if root, err = config.ValidateAllowedPath(req.RootDir, s.cfg.AllowedRoots); err != nil {
+		if root, err = config.ValidateAllowedPath(req.RootDir, s.allowedRoots()); err != nil {
 			fail(w, 400, err)
 			return
 		}
@@ -1355,7 +1355,7 @@ func (s *Server) wave2dLocalRestore(ctx context.Context, a store.Asset) bool {
 		if sum, err := w2cHashFile(c.FinalPath, c.Size); err != nil || !strings.EqualFold(sum, a.SHA256) {
 			continue
 		}
-		if _, err := config.ValidateAllowedPath(a.FinalPath, s.cfg.AllowedRoots); err != nil {
+		if _, err := config.ValidateAllowedPath(a.FinalPath, s.allowedRoots()); err != nil {
 			return false
 		}
 		if err := wave2dCopyVerified(c.FinalPath, a.FinalPath, a.SHA256); err != nil {

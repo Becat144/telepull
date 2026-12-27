@@ -134,7 +134,7 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, mode string)
 			}
 		}
 		if mode == "desktop" {
-			p, e := config.ValidateAllowedPath(v.Path, s.cfg.AllowedRoots)
+			p, e := config.ValidateAllowedPath(v.Path, s.allowedRoots())
 			if e != nil || p != filepath.Clean(v.Path) {
 				fail(w, 400, errors.New("请使用已授权目录中的真实路径"))
 				return

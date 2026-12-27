@@ -1,0 +1,334 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "发布版本号（不含 v 前缀，如 2.6.0）"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: 解析发布版本号
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      image_repo: ${{ steps.version.outputs.image_repo }}
+    steps:
+      - name: 计算版本号
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="${INPUT_VERSION:-0.0.0}"
+          else
+            VERSION="${REF_NAME#v}"
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[A-Za-z0-9.-]+)?$'; then
+            echo "版本号格式不合法: $VERSION" >&2
+            exit 1
+          fi
+          image_repo="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$image_repo" ]; then
+            echo "仓库镜像名不能为空: GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-}" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "image_repo=$image_repo" >> "$GITHUB_OUTPUT"
+
+  build-fnos:
+    name: 构建飞牛 fnOS .fpk（full + lite）
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 安装 Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+          cache-dependency-path: "**/go.sum"
+
+      - name: 准备 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装前端依赖
+        working-directory: web
+        run: npm ci
+
+      - name: 构建 .fpk（x86 / arm，full 与 lite）
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          python3 scripts/build_fpk.py --arch all --version "$VERSION"
+          python3 scripts/build_fpk.py --arch all --version "$VERSION" --without-sing-box
+
+      - name: 上传 fnOS 安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-fpk
+          path: dist/*.fpk
+          if-no-files-found: error
+
+  build-synology:
+    name: 构建群晖 DSM 7 .spk（full + lite）
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 安装 Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+          cache-dependency-path: "**/go.sum"
+
+      - name: 准备 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装前端依赖
+        working-directory: web
+        run: npm ci
+
+      - name: 构建 .spk（x86_64 / arm64，full 与 lite）
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          python3 scripts/build_spk.py --arch all --version "$VERSION"
+          python3 scripts/build_spk.py --arch all --version "$VERSION" --without-sing-box --skip-web-build
+
+      - name: 上传群晖安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-spk
+          path: dist/*.spk
+          if-no-files-found: error
+
+  build-desktop-windows:
+    name: 构建 Windows 桌面端 (${{ matrix.platform }})
+    needs: prepare
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - windows-amd64
+          - windows-arm64
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 安装 Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+          cache-dependency-path: "**/go.sum"
+
+      - name: 准备 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 Wails CLI v2.12.0
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
+
+      - name: 构建 Windows 桌面版 full + lite
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python scripts/build_desktop.py --platform ${{ matrix.platform }} --variant all --version "$VERSION"
+
+      - name: 上传 Windows 桌面端产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-desktop-${{ matrix.platform }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  build-desktop-macos:
+    name: 构建 macOS 桌面端 (${{ matrix.platform }})
+    needs: prepare
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - darwin-arm64
+          - darwin-amd64
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 安装 Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+          cache-dependency-path: "**/go.sum"
+
+      - name: 准备 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 Wails CLI v2.12.0
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
+
+      - name: 构建 macOS 桌面版 full + lite (.dmg)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          APPLE_CODESIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
+        run: python3 scripts/build_desktop.py --platform ${{ matrix.platform }} --variant all --version "$VERSION"
+
+      - name: 上传 macOS 桌面端产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-desktop-${{ matrix.platform }}
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  docker-images:
+    name: 构建并推送双架构 Docker 镜像
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 启用 QEMU 多架构模拟
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+
+      - name: 配置 Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: 登录 GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 生成构建元数据
+        id: meta
+        shell: bash
+        run: echo "build_time=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+
+      - name: 构建并推送 full 镜像（linux/amd64 + linux/arm64）
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          target: full
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+            COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ steps.meta.outputs.build_time }}
+          tags: |
+            ghcr.io/${{ needs.prepare.outputs.image_repo }}:${{ needs.prepare.outputs.version }}
+            ghcr.io/${{ needs.prepare.outputs.image_repo }}:latest
+
+      - name: 构建并推送 lite 镜像（linux/amd64 + linux/arm64）
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          target: lite
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+            COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ steps.meta.outputs.build_time }}
+          tags: |
+            ghcr.io/${{ needs.prepare.outputs.image_repo }}:${{ needs.prepare.outputs.version }}-lite
+            ghcr.io/${{ needs.prepare.outputs.image_repo }}:lite
+
+  publish-release:
+    name: 汇总校验和并发布 GitHub Release
+    needs:
+      - prepare
+      - build-fnos
+      - build-synology
+      - build-desktop-windows
+      - build-desktop-macos
+      - docker-images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 下载全部构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: pkg-*
+          merge-multiple: true
+
+      - name: 生成统一 SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS*.txt' -printf '%f\n' | sort | xargs -r sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 发布 GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: v${{ needs.prepare.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: TelePull v${{ needs.prepare.outputs.version }}
+          generate_release_notes: true
+          files: release-assets/*

@@ -8,6 +8,7 @@
 /server.exe
 /fpk/app/bin/tg-fnos-dl
 /fpk/app/bin/tdl
+/cmd/desktop/build/bin/
 
 # Frontend
 /web/node_modules/

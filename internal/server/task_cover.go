@@ -47,7 +47,7 @@ func (s *Server) taskCover(w http.ResponseWriter, r *http.Request) {
 		src = store.Source{}
 	}
 
-	f, info, contentType, found := openTaskCoverFile(a, src, s.cfg.AllowedRoots)
+	f, info, contentType, found := openTaskCoverFile(a, src, s.allowedRoots())
 	if !found {
 		f, info, contentType, found = s.extractAndCacheTaskCover(r, a)
 	}
@@ -150,11 +150,12 @@ func openTaskCoverFile(a store.Task, src store.Source, allowedRoots []string) (*
 
 // extractAndCacheTaskCover 当任务视频未附带旁路海报图片时，按需从本地视频截帧缓存真实封面。
 func (s *Server) extractAndCacheTaskCover(r *http.Request, a store.Task) (*os.File, os.FileInfo, string, bool) {
-	if s.cfg.PkgVar == "" || len(s.cfg.AllowedRoots) == 0 || !filepath.IsAbs(a.FinalPath) {
+	roots := s.allowedRoots()
+	if s.cfg.PkgVar == "" || len(roots) == 0 || !filepath.IsAbs(a.FinalPath) {
 		return nil, nil, "", false
 	}
 	cleanVideo := filepath.Clean(a.FinalPath)
-	realVideo, err := config.ValidateAllowedPath(cleanVideo, s.cfg.AllowedRoots)
+	realVideo, err := config.ValidateAllowedPath(cleanVideo, roots)
 	if err != nil || realVideo != cleanVideo {
 		return nil, nil, "", false
 	}

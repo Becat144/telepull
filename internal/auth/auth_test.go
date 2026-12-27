@@ -270,3 +270,98 @@ func TestGatewayOriginAndCookiePath(t *testing.T) {
 		t.Fatalf("网关 CookiePath = %q", got)
 	}
 }
+
+func TestIssueSession(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "auth.db"))
+	check(t, err)
+	defer db.Close()
+	m, err := New(db, make([]byte, 32))
+	check(t, err)
+
+	// 未初始化管理员前拒绝签发会话
+	if _, err := m.IssueSession(); err == nil {
+		t.Fatal("未初始化管理员前不应签发会话")
+	}
+	check(t, m.Initialize(context.Background(), "desktop-random-secret"))
+	tok, err := m.IssueSession()
+	check(t, err)
+	claims, err := m.Verify(tok)
+	check(t, err)
+	if claims.SessionID == "" || claims.TokenVersion != 1 {
+		t.Fatalf("签发会话声明不符: %+v", claims)
+	}
+	// 改密提升代次后旧会话立即失效，新签发会话携带新代次
+	check(t, m.ChangePassword(context.Background(), "desktop-random-secret", "user-new-pass"))
+	if _, err := m.Verify(tok); !errors.Is(err, ErrSession) {
+		t.Fatalf("改密后旧会话应失效: %v", err)
+	}
+	tok2, err := m.IssueSession()
+	check(t, err)
+	claims2, err := m.Verify(tok2)
+	check(t, err)
+	if claims2.TokenVersion != 2 {
+		t.Fatalf("新签发会话代次应为 2，实际 %d", claims2.TokenVersion)
+	}
+}
+
+func TestDesktopAutoLoginPasswordFlows(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(filepath.Join(t.TempDir(), "desktop-auth.db"))
+	check(t, err)
+	defer db.Close()
+	m, err := New(db, make([]byte, 32))
+	check(t, err)
+
+	// 未显式开启桌面免密前不得免旧密码设密
+	if err := m.SetPasswordFromDesktopAutoLogin(ctx, "first"); !errors.Is(err, ErrCredentials) {
+		t.Fatalf("未开启桌面免密时应拒绝 SetPasswordFromDesktopAutoLogin: %v", err)
+	}
+	check(t, m.InitializeDesktop(ctx, "initial"))
+	row, err := db.Setting(DesktopAutoLoginKey)
+	check(t, err)
+	if row.Value != "1" {
+		t.Fatalf("桌面初始化应同事务开启免密: %+v", row)
+	}
+	// 只接受精确的免密标记
+	check(t, db.Write(ctx, func(tx *store.Tx) error {
+		return tx.SaveSetting(store.Setting{Key: DesktopAutoLoginKey, Value: " 1 "})
+	}))
+	if err := m.SetPasswordFromDesktopAutoLogin(ctx, "desktop-new"); !errors.Is(err, ErrCredentials) {
+		t.Fatal("错误接受异常免密标记")
+	}
+	check(t, db.Write(ctx, func(tx *store.Tx) error {
+		return tx.SaveSetting(store.Setting{Key: DesktopAutoLoginKey, Value: "1"})
+	}))
+	check(t, m.SetPasswordFromDesktopAutoLogin(ctx, "desktop-new"))
+	row, err = db.Setting(DesktopAutoLoginKey)
+	check(t, err)
+	if strings.TrimSpace(row.Value) != "0" {
+		t.Fatalf("免密设密后必须关闭桌面免密: %+v", row)
+	}
+	if _, err := m.Login("desktop-new"); err != nil {
+		t.Fatalf("免密设置的新密码无法登录: %v", err)
+	}
+	if err := m.SetPasswordFromDesktopAutoLogin(ctx, "again"); !errors.Is(err, ErrCredentials) {
+		t.Fatalf("免密关闭后再次调用应拒绝: %v", err)
+	}
+
+	// 主动改密与 ResetPassword 均须在同一事务内关闭桌面免密
+	check(t, db.Write(ctx, func(tx *store.Tx) error {
+		return tx.SaveSetting(store.Setting{Key: DesktopAutoLoginKey, Value: "1"})
+	}))
+	check(t, m.ChangePassword(ctx, "desktop-new", "changed"))
+	row, err = db.Setting(DesktopAutoLoginKey)
+	check(t, err)
+	if strings.TrimSpace(row.Value) != "0" {
+		t.Fatalf("改密后桌面免密必须关闭: %+v", row)
+	}
+	check(t, db.Write(ctx, func(tx *store.Tx) error {
+		return tx.SaveSetting(store.Setting{Key: DesktopAutoLoginKey, Value: "1"})
+	}))
+	check(t, m.ResetPassword(ctx, "reset-pw"))
+	row, err = db.Setting(DesktopAutoLoginKey)
+	check(t, err)
+	if strings.TrimSpace(row.Value) != "0" {
+		t.Fatalf("重置密码后桌面免密必须关闭: %+v", row)
+	}
+}

@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -53,17 +52,9 @@ func New(cfg config.Config, proxyURL string) (*Adapter, error) {
 			return nil, err
 		}
 	}
-	bin, err := exec.LookPath(cfg.TDLBin)
-	if err != nil || !filepath.IsAbs(bin) {
-		return nil, errors.New("未找到可信的 tdl 可执行文件")
-	}
-	bin, err = filepath.EvalSymlinks(bin)
+	bin, err := config.DiscoverTDL(cfg.TDLBin)
 	if err != nil {
 		return nil, err
-	}
-	stat, err := os.Stat(bin)
-	if err != nil || !stat.Mode().IsRegular() || runtime.GOOS != "windows" && stat.Mode().Perm()&0002 != 0 || runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(bin), ".exe") {
-		return nil, errors.New("tdl 文件类型或权限不安全")
 	}
 	cfg.TDLBin = bin
 	cfg.PkgVar = filepath.Clean(cfg.PkgVar)
@@ -145,11 +136,29 @@ func clearLogs(dir string) error {
 		if entry.IsDir() {
 			return errors.New("tdl 日志目录包含异常子目录")
 		}
-		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+		if err := removeLogFile(filepath.Join(dir, entry.Name())); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func removeLogFile(path string) error {
+	err := os.Remove(path)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if runtime.GOOS != "windows" {
+		return err
+	}
+	for retry := 0; retry < 3; retry++ {
+		time.Sleep(15 * time.Millisecond)
+		err = os.Remove(path)
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+	return err
 }
 
 type output struct {
@@ -269,14 +278,14 @@ func (a *Adapter) execute(ctx context.Context, ns, proxy string, opt *invocation
 	end := make(chan error, 1)
 	go func() {
 		if out.login != nil {
-			end <- runInteractive(cmd, out.login, out)
+			end <- runInteractive(ctx, cmd, out.login, out)
 			return
 		}
 		if opt != nil && opt.runCmd != nil {
 			end <- opt.runCmd(cmd)
 			return
 		}
-		end <- cmd.Run()
+		end <- childproc.Run(cmd)
 	}()
 	native := &output{cancel: cancel}
 	var offset int64

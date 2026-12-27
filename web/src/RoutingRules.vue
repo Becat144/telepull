@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, useId } from 'vue'
 import { ArrowDown, ArrowUp, ChevronDown, Eye, FolderSync, FolderTree, Hash, Plus, Search, Sparkles, Trash2, X } from 'lucide-vue-next'
 import { bytes, notify, post, run } from './api'
+import { currentMediaLibraryName } from './platform'
 import { layouts, reasons, type DiscoveredTag, type RoutingConfig, type RoutingPreview, type RoutingRule, type Rule } from './models'
 import Directory from './Directory.vue'
 
@@ -353,7 +354,7 @@ async function runPreview() {
     </div>
 
     <small v-if="global">
-      为所有继承全局策略的订阅提供统一的 `#标签` 过滤、自动分目录、跨共享盘直投及飞牛影视 <code>.nfo</code> 类型标签写入。
+      为所有继承全局策略的订阅提供统一的 `#标签` 过滤、自动分目录、跨共享盘直投及{{ currentMediaLibraryName }} <code>.nfo</code> 类型标签写入。
     </small>
 
     <!-- 第 1 步：接收策略与规则作用域 -->
@@ -666,7 +667,7 @@ async function runPreview() {
                         @input="patchRule(i, r => ({ ...r, target: { ...r.target, category_subdir: ($event.target as HTMLInputElement).value.trim() } }))"
                       >
                     </label>
-                    <label>覆盖飞牛影视布局
+                    <label>覆盖媒体库布局
                       <select
                         :value="item.target.media_mode || ''"
                         @change="patchRule(i, r => ({ ...r, target: { ...r.target, media_mode: ($event.target as HTMLSelectElement).value } }))"

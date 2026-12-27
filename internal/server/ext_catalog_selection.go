@@ -936,7 +936,7 @@ func (s *Server) retrySkip(w http.ResponseWriter, r *http.Request) {
 	ss := s.sessions
 	globalRouting := s.effectiveGlobalRouting()
 	baseRule := s.settings.Rule
-	allowedRoots := slices.Clone(s.cfg.AllowedRoots)
+	allowedRoots := s.allowedRoots()
 	s.mu.RUnlock()
 	if ss == nil {
 		fail(w, 409, engine.ErrOffline)
@@ -1582,7 +1582,7 @@ func (s *Server) commitSelectionPlan(w http.ResponseWriter, r *http.Request) {
 	ss := s.sessions
 	globalRouting := s.effectiveGlobalRouting()
 	baseRule := s.settings.Rule
-	allowedRoots := slices.Clone(s.cfg.AllowedRoots)
+	allowedRoots := s.allowedRoots()
 	s.mu.RUnlock()
 	account := s.wave2bAccountID()
 	// 在线时先重取所选项校验消息版本；离线时按快照提交并标记无法复核。

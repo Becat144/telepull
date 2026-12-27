@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -266,7 +265,7 @@ func (s *Server) resolveQuickItemsDetailed(ctx context.Context, req quickLinkReq
 	defaultTarget := s.settings.DefaultTarget
 	defaultMode := firstStr(s.settings.MediaMode, "flat")
 	globalRouting := s.effectiveGlobalRouting()
-	allowedRoots := slices.Clone(s.cfg.AllowedRoots)
+	allowedRoots := s.allowedRoots()
 	s.mu.RUnlock()
 
 	if ss == nil {
@@ -278,7 +277,7 @@ func (s *Server) resolveQuickItemsDetailed(ctx context.Context, req quickLinkReq
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if err := config.ProbeWritable(real, allowedRoots); err != nil {
+		if err := s.probeWritable(real, allowedRoots); err != nil {
 			return nil, nil, nil, err
 		}
 		targetOverride = real
@@ -582,7 +581,7 @@ func (s *Server) submitQuickDownload(w http.ResponseWriter, r *http.Request) {
 	defaultTarget := s.settings.DefaultTarget
 	defaultMode := firstStr(s.settings.MediaMode, "flat")
 	defaultTpl := s.settings.NamingTemplate
-	allowedRoots := slices.Clone(s.cfg.AllowedRoots)
+	allowedRoots := s.allowedRoots()
 	s.mu.RUnlock()
 	if ss == nil {
 		fail(w, 409, engine.ErrOffline)

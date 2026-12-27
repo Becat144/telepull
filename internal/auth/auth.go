@@ -22,8 +22,10 @@ import (
 const (
 	hashKey    = "admin_password_hash"
 	versionKey = "token_version"
-	idle       = 24 * time.Hour
-	absolute   = 7 * idle
+	// DesktopAutoLoginKey 记录桌面端首次启动是否允许免密自动登录；任何改密或重置事务都必须原子置为 "0"。
+	DesktopAutoLoginKey = "desktop_auto_login"
+	idle                = 24 * time.Hour
+	absolute            = 7 * idle
 )
 
 var (
@@ -95,6 +97,15 @@ func bump(tx *store.Tx) error {
 }
 
 func (m *Manager) Initialize(ctx context.Context, password string) error {
+	return m.initialize(ctx, password, false)
+}
+
+// InitializeDesktop 将随机口令与免密标记一并提交，避免中断后无人知道初始口令。
+func (m *Manager) InitializeDesktop(ctx context.Context, initial string) error {
+	return m.initialize(ctx, initial, true)
+}
+
+func (m *Manager) initialize(ctx context.Context, password string, desktop bool) error {
 	hash, err := HashPassword(password)
 	if err != nil {
 		return err
@@ -107,6 +118,11 @@ func (m *Manager) Initialize(ctx context.Context, password string) error {
 		}
 		if err := tx.SaveSetting(store.Setting{Key: hashKey, Value: hash}); err != nil {
 			return err
+		}
+		if desktop {
+			if err := tx.SaveSetting(store.Setting{Key: DesktopAutoLoginKey, Value: "1"}); err != nil {
+				return err
+			}
 		}
 		return tx.SaveSetting(store.Setting{Key: versionKey, Value: "1"})
 	})
@@ -136,8 +152,44 @@ func (m *Manager) ChangePassword(ctx context.Context, old, password string) erro
 		if err := tx.SaveSetting(store.Setting{Key: hashKey, Value: hash}); err != nil {
 			return err
 		}
-		return bump(tx)
+		if err := bump(tx); err != nil {
+			return err
+		}
+		// 改密与关闭桌面免密自动登录必须处于同一事务，避免写库失败后仍保留免密入口。
+		return tx.SaveSetting(store.Setting{Key: DesktopAutoLoginKey, Value: "0"})
 	})
+}
+
+// SetPasswordFromDesktopAutoLogin 仅允许在桌面首次启动且 desktop_auto_login=1 时免旧密码设置新密码，
+// 并在同一事务内提升令牌代次、关闭免密自动登录。
+func (m *Manager) SetPasswordFromDesktopAutoLogin(ctx context.Context, password string) error {
+	hash, err := HashPassword(password)
+	if err != nil {
+		return err
+	}
+	err = m.db.Write(ctx, func(tx *store.Tx) error {
+		row, err := tx.Setting(DesktopAutoLoginKey)
+		if err != nil || row.Value != "1" {
+			return ErrCredentials
+		}
+		if err := tx.SaveSetting(store.Setting{Key: hashKey, Value: hash}); err != nil {
+			return err
+		}
+		if err := bump(tx); errors.Is(err, sql.ErrNoRows) {
+			if err := tx.SaveSetting(store.Setting{Key: versionKey, Value: "1"}); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		return tx.SaveSetting(store.Setting{Key: DesktopAutoLoginKey, Value: "0"})
+	})
+	if err == nil {
+		m.loginMu.Lock()
+		m.failures, m.lockedUntil = 0, time.Time{}
+		m.loginMu.Unlock()
+	}
+	return err
 }
 
 func (m *Manager) LogoutAll(ctx context.Context) error { return m.db.Write(ctx, bump) }
@@ -177,10 +229,14 @@ func (m *Manager) ResetPassword(ctx context.Context, password string) error {
 			return err
 		}
 		if err := bump(tx); errors.Is(err, sql.ErrNoRows) {
-			return tx.SaveSetting(store.Setting{Key: versionKey, Value: "1"})
-		} else {
+			if err := tx.SaveSetting(store.Setting{Key: versionKey, Value: "1"}); err != nil {
+				return err
+			}
+		} else if err != nil {
 			return err
 		}
+		// CLI 重置密码同样必须原子关闭桌面免密自动登录。
+		return tx.SaveSetting(store.Setting{Key: DesktopAutoLoginKey, Value: "0"})
 	})
 	if err == nil {
 		m.failures, m.lockedUntil = 0, time.Time{}
@@ -217,6 +273,26 @@ func (m *Manager) Login(password string) (string, error) {
 		return "", ErrCredentials
 	}
 	m.failures = 0
+	id := make([]byte, 32)
+	if _, err := rand.Read(id); err != nil {
+		return "", err
+	}
+	c := Claims{SessionID: base64.RawURLEncoding.EncodeToString(id), TokenVersion: v}
+	c.IssuedAt = jwt.NewNumericDate(m.now())
+	return m.sign(&c)
+}
+
+// IssueSession 为已通过本机引导票据核验的桌面会话签发当前代次标准 JWT。
+func (m *Manager) IssueSession() (string, error) {
+	m.loginMu.Lock()
+	defer m.loginMu.Unlock()
+	v, err := version(m.db)
+	if err != nil {
+		return "", err
+	}
+	if _, err := m.db.Setting(hashKey); err != nil {
+		return "", err
+	}
 	id := make([]byte, 32)
 	if _, err := rand.Read(id); err != nil {
 		return "", err

@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,28 @@ func isEmojiOrNoise(r rune) bool {
 		(r >= 0xE0100 && r <= 0xE01EF)
 }
 
+func isWindowsReservedStem(stem string) bool {
+	switch strings.ToUpper(strings.TrimSpace(stem)) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
+}
+
+func escapeWindowsReservedName(s string) string {
+	if s == "" {
+		return ""
+	}
+	stem, _, _ := strings.Cut(s, ".")
+	if isWindowsReservedStem(stem) {
+		return "_" + s
+	}
+	return s
+}
+
 func sanitize(s string) string {
 	s = strings.Map(func(r rune) rune {
 		switch {
@@ -44,7 +67,11 @@ func sanitize(s string) string {
 	}, s)
 	s = strings.ReplaceAll(s, "..", "")
 	s = multiSpace.ReplaceAllString(s, " ")
-	return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == '.' })
+	s = strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == '.' })
+	if runtime.GOOS == "windows" {
+		return escapeWindowsReservedName(s)
+	}
+	return s
 }
 
 func truncate(s string, n int) string {
@@ -301,8 +328,8 @@ func RenderTargetPath(o PathOptions) (string, error) {
 		rendered = emptyBrackets.ReplaceAllString(rendered, "")
 	}
 	stem := sanitize(rendered)
-	if custom && (values["{tag}"] == "" || values["{category}"] == "") {
-		stem = trimDecorations(stem)
+	if custom && runtime.GOOS == "windows" && (values["{tag}"] == "" || values["{category}"] == "") {
+		stem = escapeWindowsReservedName(trimDecorations(stem))
 	}
 	if stem == "" || !filepath.IsLocal(stem) || len(stem) > budget {
 		return "", errors.New("文件名无效")

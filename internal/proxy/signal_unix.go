@@ -3,6 +3,7 @@
 package proxy
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 
@@ -19,4 +20,8 @@ func sendGracefulTerm(cmd *exec.Cmd) error {
 		return os.ErrProcessDone
 	}
 	return err
+}
+
+func isGracefulTermUnsupported(err error) bool {
+	return errors.Is(err, errors.ErrUnsupported)
 }

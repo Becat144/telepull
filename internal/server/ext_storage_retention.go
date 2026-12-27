@@ -37,8 +37,12 @@ func defaultRetentionPolicy() retentionPolicyConfig {
 }
 
 func (s *Server) loadRetentionPolicy() (retentionPolicyConfig, error) {
+	return loadRetentionPolicyFromDB(s.db)
+}
+
+func loadRetentionPolicyFromDB(db *store.Store) (retentionPolicyConfig, error) {
 	policy := defaultRetentionPolicy()
-	if err := s.db.AppSettingJSON(retentionPolicyKey, &policy); err != nil {
+	if err := db.AppSettingJSON(retentionPolicyKey, &policy); err != nil {
 		return policy, err
 	}
 	if policy.PurgeGraceDays < 1 {
@@ -191,7 +195,7 @@ func (s *Server) putStoragePools(w http.ResponseWriter, r *http.Request) {
 				fail(w, 400, errors.New("成员目录路径不能为空"))
 				return
 			}
-			real, err := config.ValidateAllowedPath(raw, s.cfg.AllowedRoots)
+			real, err := config.ValidateAllowedPath(raw, s.allowedRoots())
 			if err != nil {
 				fail(w, 400, err)
 				return
@@ -320,7 +324,7 @@ func (s *Server) putRetentionPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if policy.TrashDir != "" {
-		real, err := config.ValidateAllowedPath(policy.TrashDir, s.cfg.AllowedRoots)
+		real, err := config.ValidateAllowedPath(policy.TrashDir, s.allowedRoots())
 		if err != nil {
 			fail(w, 400, err)
 			return
@@ -494,8 +498,8 @@ func (s *Server) trashDirForAsset(policy retentionPolicyConfig, assetPath string
 			return policy.TrashDir, nil
 		}
 	}
-	for _, root := range s.cfg.AllowedRoots {
-		real, err := config.ValidateAllowedPath(root, s.cfg.AllowedRoots)
+	for _, root := range s.allowedRoots() {
+		real, err := config.ValidateAllowedPath(root, s.allowedRoots())
 		if err != nil {
 			continue
 		}
@@ -701,7 +705,7 @@ func (s *Server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := entry.OriginalPath
-	if _, err := config.ValidateAllowedPath(target, s.cfg.AllowedRoots); err != nil {
+	if _, err := config.ValidateAllowedPath(target, s.allowedRoots()); err != nil {
 		fail(w, 400, errors.New("原路径已不在授权目录内，无法恢复"))
 		return
 	}
@@ -710,7 +714,7 @@ func (s *Server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 	} else if _, err := os.Lstat(target); err == nil {
 		target = uniquePath(target)
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+	if _, err := s.mkdirAllAllowed(filepath.Dir(target), 0o755); err != nil {
 		fail(w, 400, err)
 		return
 	}
@@ -839,7 +843,7 @@ func (s *Server) createLibraryImport(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
-	rootDir, err := config.ValidateAllowedPath(strings.TrimSpace(req.RootDir), s.cfg.AllowedRoots)
+	rootDir, err := config.ValidateAllowedPath(strings.TrimSpace(req.RootDir), s.allowedRoots())
 	if err != nil {
 		fail(w, 400, err)
 		return
@@ -950,7 +954,7 @@ func (s *Server) commitLibraryImport(w http.ResponseWriter, r *http.Request) {
 				skipped++
 				continue
 			}
-			real, err := config.ValidateAllowedPath(view.Path, s.cfg.AllowedRoots)
+			real, err := config.ValidateAllowedPath(view.Path, s.allowedRoots())
 			if err != nil {
 				skipped++
 				continue

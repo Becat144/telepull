@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -42,7 +44,35 @@ func selectDefaultTarget(accessible, allowed []string) string {
 	return pick(allowed)
 }
 
+// ParseUmask 解析显式 UMASK 环境变量（合法八进制如 002/0002/022/0022/077/0077，且不剥夺属主读写执行位）。
+func ParseUmask(raw string) (os.FileMode, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) == 0 || len(s) > 4 {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '7' {
+			return 0, false
+		}
+	}
+	v, err := strconv.ParseUint(s, 8, 16)
+	if err != nil || v > 0777 || v&0700 != 0 {
+		return 0, false
+	}
+	return os.FileMode(v), true
+}
+
 func sharedModesFromRef(refPath string) (dirMode, fileMode os.FileMode) {
+	if mask, ok := ParseUmask(os.Getenv("UMASK")); ok {
+		dirMode = 0777 &^ mask
+		fileMode = 0666 &^ mask
+		if refPath != "" {
+			if info, err := os.Stat(refPath); err == nil && info.Mode()&os.ModeSetgid != 0 {
+				dirMode |= os.ModeSetgid
+			}
+		}
+		return dirMode, fileMode
+	}
 	dirMode = defaultSharedDirPerm
 	fileMode = defaultSharedFilePerm
 	if refPath == "" {

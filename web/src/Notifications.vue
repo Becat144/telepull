@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Bell, ChevronDown, Film, Send } from 'lucide-vue-next'
 import { api, post, run } from './api'
+import { currentMediaServerLabel } from './platform'
 import type { NotificationConfig } from './models'
 import BotCommandsPanel from './BotCommandsPanel.vue'
 
@@ -9,6 +10,7 @@ const form = ref<NotificationConfig>()
 const keepSecrets = ref(true)
 const busy = ref(false)
 const testing = ref(false)
+const mediaHeading = computed(() => `${currentMediaServerLabel.value}与媒体库刷新联动`)
 
 const eventOptions = [
   ['completed', '入库完成汇总'],
@@ -155,7 +157,7 @@ async function testSend() {
 
     <section class="panel stack">
       <div class="panel-head">
-        <h2 class="heading-with-icon"><Film />飞牛影视与媒体库刷新联动</h2>
+        <h2 class="heading-with-icon"><Film />{{ mediaHeading }}</h2>
         <label class="check">
           <input v-model="form.media_refresh_enabled" type="checkbox">
           启用入库刷新回调

@@ -201,7 +201,7 @@ func (s *Server) removeOneTaskRecord(ctx context.Context, id int64, opts deleteT
 		if err != nil {
 			return res, err
 		}
-		res, err = media.RemoveTaskFiles(a, src, s.cfg.AllowedRoots)
+		res, err = media.RemoveTaskFiles(a, src, s.allowedRoots())
 		if err != nil {
 			return res, err
 		}
@@ -353,7 +353,7 @@ func (s *Server) changeTask(ctx context.Context, id int64, action string, opts t
 		if err != nil {
 			return err
 		}
-		if _, err = config.ValidateAllowedPath(a.FinalPath, s.cfg.AllowedRoots); err != nil {
+		if _, err = config.ValidateAllowedPath(a.FinalPath, s.allowedRoots()); err != nil {
 			return err
 		}
 		return s.dl.Assets.RegenerateAssets(ctx, id)

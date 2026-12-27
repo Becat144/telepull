@@ -20,6 +20,38 @@
         "archive_member": "tdl",
         "sha256": "d51f9f5d018a5dde6e208dbf27f61439aec30fc61b349e1363af5a3a576ec357",
         "elf_machine": 183
+      },
+      "darwin-amd64": {
+        "filename": "tdl_MacOS_64bit.tar.gz",
+        "url": "https://github.com/iyear/tdl/releases/download/v0.20.4/tdl_MacOS_64bit.tar.gz",
+        "archive_member": "tdl",
+        "sha256": "e9c41d70a706e301666e8973cf08c9cb711ba9c11ed0711c8a113835e2fc4e41",
+        "binary_format": "macho",
+        "cpu_arch": "amd64"
+      },
+      "darwin-arm64": {
+        "filename": "tdl_MacOS_arm64.tar.gz",
+        "url": "https://github.com/iyear/tdl/releases/download/v0.20.4/tdl_MacOS_arm64.tar.gz",
+        "archive_member": "tdl",
+        "sha256": "7ea79e68c3f46a5dccdbd0356220a3a689cc00d715fbce9dcabde7f18bb99365",
+        "binary_format": "macho",
+        "cpu_arch": "arm64"
+      },
+      "windows-amd64": {
+        "filename": "tdl_Windows_64bit.zip",
+        "url": "https://github.com/iyear/tdl/releases/download/v0.20.4/tdl_Windows_64bit.zip",
+        "archive_member": "tdl.exe",
+        "sha256": "3f219779c07a4be628c34491b9910c18a3b0a0ca0b0aa4f283bb83ab33b007c8",
+        "binary_format": "pe",
+        "pe_machine": 34404
+      },
+      "windows-arm64": {
+        "filename": "tdl_Windows_arm64.zip",
+        "url": "https://github.com/iyear/tdl/releases/download/v0.20.4/tdl_Windows_arm64.zip",
+        "archive_member": "tdl.exe",
+        "sha256": "70d933fb511ffc96f22ee0f896e64e2d1921ba108c527fdf5f4a82c66c4b8ec7",
+        "binary_format": "pe",
+        "pe_machine": 43620
       }
     }
   },
@@ -44,6 +76,38 @@
         "archive_member": "sing-box-1.14.11-linux-arm64/sing-box",
         "sha256": "ec4d676f4f92b6f75065eb9b8e5ea9a3f4181d0624ba1517b5bebd4409bf4182",
         "elf_machine": 183
+      },
+      "darwin-amd64": {
+        "filename": "sing-box-1.14.11-darwin-amd64.tar.gz",
+        "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-darwin-amd64.tar.gz",
+        "archive_member": "sing-box-1.14.11-darwin-amd64/sing-box",
+        "sha256": "b279108c39f7ad7c5c949e41abf451277df2ef6b09c5561739d2df63eb53607b",
+        "binary_format": "macho",
+        "cpu_arch": "amd64"
+      },
+      "darwin-arm64": {
+        "filename": "sing-box-1.14.11-darwin-arm64.tar.gz",
+        "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-darwin-arm64.tar.gz",
+        "archive_member": "sing-box-1.14.11-darwin-arm64/sing-box",
+        "sha256": "d0a70b99f597a6c8fdda1e74f3d378f534dea04c2ca43517f25717545b33f01a",
+        "binary_format": "macho",
+        "cpu_arch": "arm64"
+      },
+      "windows-amd64": {
+        "filename": "sing-box-1.14.11-windows-amd64.zip",
+        "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-windows-amd64.zip",
+        "archive_member": "sing-box-1.14.11-windows-amd64/sing-box.exe",
+        "sha256": "8cccfc8e6c8f1fe5c52095f62140b86c0b507a94b94010db4281b7dec7c27405",
+        "binary_format": "pe",
+        "pe_machine": 34404
+      },
+      "windows-arm64": {
+        "filename": "sing-box-1.14.11-windows-arm64.zip",
+        "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-windows-arm64.zip",
+        "archive_member": "sing-box-1.14.11-windows-arm64/sing-box.exe",
+        "sha256": "a5f7c429fd35d258310f47ecd5a2ba94e1758dd41ae7ef2608072389010c3312",
+        "binary_format": "pe",
+        "pe_machine": 43620
       }
     }
   }

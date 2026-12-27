@@ -4,6 +4,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { History, ListChecks, Pause, Play, Plus, X } from 'lucide-vue-next'
 import { bytes, dashboard, onPush, post, repeat, run, usePage, when } from './api'
+import { appEyebrow, currentPlatform } from './platform'
 import { modes, reasons, statuses, type Preview, type Scan } from './models'
 import Drawer from './Drawer.vue'
 import SelectionPlanDrawer from './SelectionPlanDrawer.vue'
@@ -110,7 +111,7 @@ async function openPlan() {
   <div class="stack" :class="{ 'page-view': !props.embedded }">
     <div v-if="!props.embedded" class="page-head">
       <div>
-        <span class="eyebrow">飞牛应用 · 历史回溯</span>
+        <span class="eyebrow">{{ appEyebrow(currentPlatform) }} · 历史回溯</span>
         <h2>扫描任务</h2>
       </div>
       <button class="primary" @click="openNew"><Plus />新建扫描</button>

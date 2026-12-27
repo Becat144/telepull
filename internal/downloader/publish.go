@@ -259,7 +259,7 @@ func (d *Downloader) publish(ctx context.Context, a store.Task, path string) err
 		return e
 	}
 	// 大文件复制期间可能掉线，创建目录、写入暂存文件及发布前都复核挂载。
-	root, e := config.ValidateAllowedPath(targetRoot, d.Roots)
+	root, e := config.ValidateAllowedPath(targetRoot, d.allowedRoots())
 	if e != nil {
 		return errors.Join(errUnavailable, e)
 	}
@@ -407,7 +407,7 @@ func (d *Downloader) findDedupSource(a store.Task, targetDir string) *store.Asse
 		if drive.IsRemote(cand.FinalPath) || filepath.Clean(cand.FinalPath) == filepath.Clean(a.IntendedFinalPath) {
 			continue
 		}
-		real, err := config.ValidateAllowedPath(cand.FinalPath, d.Roots)
+		real, err := config.ValidateAllowedPath(cand.FinalPath, d.allowedRoots())
 		if err != nil || real != filepath.Clean(cand.FinalPath) {
 			continue
 		}
@@ -593,7 +593,7 @@ func (d *Downloader) complete(ctx context.Context, a store.Task) error {
 	}
 	if a.RedownloadStrategy == "overwrite" && a.ReplacesTaskID != nil {
 		if orig, err := d.DB.Task(*a.ReplacesTaskID); err == nil && orig.FinalPath != "" && filepath.Clean(orig.FinalPath) != filepath.Clean(a.FinalPath) {
-			_, _ = media.RemoveTaskFiles(orig, s, d.Roots)
+			_, _ = media.RemoveTaskFiles(orig, s, d.allowedRoots())
 		}
 	}
 	d.publishSecondaryHardlinks(a, s)
@@ -630,7 +630,7 @@ func (d *Downloader) publishSecondaryHardlinks(a store.Task, s store.Source) {
 		if route.TargetDir != "" {
 			targetDir = route.TargetDir
 		}
-		if _, err := config.ValidateAllowedPath(targetDir, d.Roots); err != nil {
+		if _, err := config.ValidateAllowedPath(targetDir, d.allowedRoots()); err != nil {
 			continue
 		}
 		mode := a.EffectiveMediaMode(s)

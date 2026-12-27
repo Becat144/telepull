@@ -75,7 +75,7 @@ func w2cMoveAssetToTrash(ctx context.Context, s *Server, assetID int64, reason s
 	if drive.IsRemote(a.FinalPath) {
 		return errors.New("云端资产不支持本地回收")
 	}
-	real, err := config.ValidateAllowedPath(a.FinalPath, s.cfg.AllowedRoots)
+	real, err := config.ValidateAllowedPath(a.FinalPath, s.allowedRoots())
 	if err != nil {
 		return err
 	}
@@ -151,11 +151,11 @@ func guardTrashDir(dir, root string) error {
 
 func w2cAssetRoot(s *Server, a store.Asset) string {
 	if a.RootID != "" {
-		if real, err := config.ValidateAllowedPath(a.RootID, s.cfg.AllowedRoots); err == nil {
+		if real, err := config.ValidateAllowedPath(a.RootID, s.allowedRoots()); err == nil {
 			return real
 		}
 	}
-	for _, root := range s.cfg.AllowedRoots {
+	for _, root := range s.allowedRoots() {
 		if real, err := config.ValidateAllowedPath(a.FinalPath, []string{root}); err == nil {
 			_ = real
 			return root
@@ -176,7 +176,7 @@ func w2cTrashConfig(s *Server, root string) (string, int) {
 				grace = p.PurgeGraceDays
 			}
 			if p.TrashDir != "" {
-				if real, err := config.ValidateAllowedPath(p.TrashDir, s.cfg.AllowedRoots); err == nil {
+				if real, err := config.ValidateAllowedPath(p.TrashDir, s.allowedRoots()); err == nil {
 					dir = real
 				}
 			}
@@ -259,7 +259,7 @@ func (s *Server) w2cOpenAssetFile(a store.Asset) (*os.File, os.FileInfo, error) 
 	if strings.TrimSpace(a.FinalPath) == "" || drive.IsRemote(a.FinalPath) || !filepath.IsAbs(a.FinalPath) {
 		return nil, nil, errors.New("资产没有可读取的本地文件")
 	}
-	real, err := config.ValidateAllowedPath(a.FinalPath, s.cfg.AllowedRoots)
+	real, err := config.ValidateAllowedPath(a.FinalPath, s.allowedRoots())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -410,7 +410,7 @@ func (s *Server) w2cCodecDecision(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if a.StagingPath != "" {
-			if real, verr := config.ValidateAllowedPath(a.StagingPath, s.cfg.AllowedRoots); verr == nil && real == filepath.Clean(a.StagingPath) {
+			if real, verr := config.ValidateAllowedPath(a.StagingPath, s.allowedRoots()); verr == nil && real == filepath.Clean(a.StagingPath) {
 				_ = os.Remove(real)
 			}
 		}
@@ -924,7 +924,7 @@ func (s *Server) w2cCoverFile(a store.Asset, size string) string {
 	dir := filepath.Dir(clean)
 	candidates := []string{stem + "-thumb.jpg", stem + "-poster.jpg", filepath.Join(dir, "poster.jpg")}
 	for _, c := range candidates {
-		if real, err := config.ValidateAllowedPath(c, s.cfg.AllowedRoots); err == nil && real == filepath.Clean(c) {
+		if real, err := config.ValidateAllowedPath(c, s.allowedRoots()); err == nil && real == filepath.Clean(c) {
 			if info, err := os.Lstat(real); err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= maxTaskCoverBytes {
 				return real
 			}
@@ -2593,7 +2593,7 @@ func (s *Server) w2cDiscoverCompanionSubtitles(a store.Asset) []store.SubtitleCa
 	if a.State == "trashed" || strings.TrimSpace(a.FinalPath) == "" || drive.IsRemote(a.FinalPath) {
 		return nil
 	}
-	videoReal, err := config.ValidateAllowedPath(a.FinalPath, s.cfg.AllowedRoots)
+	videoReal, err := config.ValidateAllowedPath(a.FinalPath, s.allowedRoots())
 	if err != nil || videoReal != filepath.Clean(a.FinalPath) {
 		return nil
 	}
@@ -2629,7 +2629,7 @@ func (s *Server) w2cDiscoverCompanionSubtitles(a store.Asset) []store.SubtitleCa
 			continue
 		}
 		candPath := filepath.Join(dir, ent.Name())
-		candReal, err := config.ValidateAllowedPath(candPath, s.cfg.AllowedRoots)
+		candReal, err := config.ValidateAllowedPath(candPath, s.allowedRoots())
 		if err != nil || candReal != filepath.Clean(candPath) {
 			continue
 		}
@@ -2745,13 +2745,13 @@ func (s *Server) w2cSubtitleCandidates(w http.ResponseWriter, r *http.Request) {
 				fail(w, 400, errors.New("字幕文件名无效"))
 				return
 			}
-			videoReal, err := config.ValidateAllowedPath(a.FinalPath, s.cfg.AllowedRoots)
+			videoReal, err := config.ValidateAllowedPath(a.FinalPath, s.allowedRoots())
 			if err != nil || videoReal != filepath.Clean(a.FinalPath) {
 				fail(w, 404, errors.New("视频文件不可用"))
 				return
 			}
 			cand := filepath.Join(filepath.Dir(videoReal), fileParam)
-			candReal, err := config.ValidateAllowedPath(cand, s.cfg.AllowedRoots)
+			candReal, err := config.ValidateAllowedPath(cand, s.allowedRoots())
 			if err != nil || candReal != filepath.Clean(cand) {
 				fail(w, 400, errors.New("字幕路径不可用"))
 				return
@@ -2902,7 +2902,7 @@ func (s *Server) w2cPairSubtitle(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, errors.New("候选尚未下载到本地，暂只支持展示"))
 		return
 	}
-	srcReal, err := config.ValidateAllowedPath(c.LocalPath, s.cfg.AllowedRoots)
+	srcReal, err := config.ValidateAllowedPath(c.LocalPath, s.allowedRoots())
 	if err != nil || srcReal != filepath.Clean(c.LocalPath) {
 		fail(w, 400, errors.New("字幕源路径不可用"))
 		return
@@ -2911,7 +2911,7 @@ func (s *Server) w2cPairSubtitle(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
-	videoReal, err := config.ValidateAllowedPath(a.FinalPath, s.cfg.AllowedRoots)
+	videoReal, err := config.ValidateAllowedPath(a.FinalPath, s.allowedRoots())
 	if err != nil || videoReal != filepath.Clean(a.FinalPath) {
 		fail(w, 400, errors.New("视频路径不可用"))
 		return

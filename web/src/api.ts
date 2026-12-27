@@ -1,5 +1,5 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import type { Auth, Dashboard, Page, Progress } from './models'
+import type { Auth, Dashboard, DesktopCloseAction, DesktopPickDirResult, DesktopState, Page, Progress } from './models'
 
 const rootBase = (() => {
   const href = document.querySelector('base')?.getAttribute('href') || '/'
@@ -12,7 +12,9 @@ export const profileBase = (id: string) => id === 'main' ? rootBase : rootBase +
 export const appBase = profileBase(profileId)
 export function appUrl(path: string) {
   path = path.replace(/^\/+/, '')
-  const shared = path.startsWith('api/auth/') || path.startsWith('api/profiles') || path === 'plane.svg'
+  // 桌面端接口属于整个应用的全局资源（原生对话框、窗口行为等），与登录态一致，
+  // 多账号子路径 /a/<id>/ 下也必须命中根路径 /api/desktop/...。
+  const shared = path.startsWith('api/auth/') || path.startsWith('api/profiles') || path.startsWith('api/desktop') || path === 'plane.svg'
   return (shared ? rootBase : appBase) + path
 }
 
@@ -89,6 +91,24 @@ export const post = <T = unknown>(path: string, body: unknown = {}) => api<T>(pa
 export const put = <T = unknown>(path: string, body: unknown = {}) => api<T>(path, 'PUT', body)
 export const patch = <T = unknown>(path: string, body: unknown = {}) => api<T>(path, 'PATCH', body)
 export const del = <T = unknown>(path: string, body?: unknown) => api<T>(path, 'DELETE', body)
+
+// ===================== 桌面端原生交互接口 =====================
+// 桌面版（Windows / macOS Wails 壳）专用：原生目录授权、资源管理器定位、窗口关闭行为。
+export async function desktopState() {
+  return api<DesktopState>('desktop/state')
+}
+export async function desktopPickDir(startPath = '') {
+  return api<DesktopPickDirResult>('desktop/fs/pick-dir', 'POST', startPath ? { path: startPath } : {})
+}
+export async function desktopRevokeRoot(root: string) {
+  return api<{ ok: boolean; removed: string }>('desktop/fs/roots', 'DELETE', { root })
+}
+export async function desktopRevealPath(path: string) {
+  return api<{ ok: boolean }>('desktop/fs/reveal', 'POST', { path })
+}
+export async function desktopSetCloseAction(close_action: DesktopCloseAction) {
+  return api<DesktopState>('desktop/window/close-action', 'PUT', { close_action })
+}
 export function query(params: Record<string,string|number>) {
   const result = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) if (value !== '') result.set(key, String(value))

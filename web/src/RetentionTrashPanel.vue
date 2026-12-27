@@ -5,6 +5,7 @@ import {
 } from 'lucide-vue-next'
 import { ask } from './confirm'
 import { api, bytes, notify, post, put, run, when } from './api'
+import { currentPlatform, examplePath } from './platform'
 import type { RetentionPolicy, TrashEntryView } from './models'
 
 interface RetentionCandidate {
@@ -30,6 +31,8 @@ interface RetentionPlan {
 const policy = ref<RetentionPolicy>({
   enabled: false, max_age_days: 90, max_total_gb: 0, min_keep_count: 0, trash_dir: '', purge_grace_days: 7,
 })
+// 回收站目录占位符随平台切换（fnos/linux 用 /vol1，docker/windows/macOS 各有示例）。
+const trashPlaceholder = computed(() => examplePath(currentPlatform.value, 'trash'))
 const sourceId = ref('0')
 const savingPolicy = ref(false)
 const previewing = ref(false)
@@ -199,7 +202,7 @@ onMounted(() => {
           <input v-model.number="policy.purge_grace_days" type="number" min="1" max="365" step="1">
         </label>
         <label class="span-2">回收站目录（须与媒体库同卷、位于媒体库目录之外）
-          <input v-model.trim="policy.trash_dir" placeholder="/vol1/@tg-downloader-trash">
+          <input v-model.trim="policy.trash_dir" :placeholder="trashPlaceholder">
         </label>
       </div>
 

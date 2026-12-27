@@ -110,7 +110,7 @@ func (c *SingBoxCore) Version(ctx context.Context) (string, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &boundedBuffer{limit: 4 << 10}
 
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		return "", wrapPermanentError(CodeCoreVersion, "sing-box 版本检查失败", err)
 	}
 	firstLine := strings.TrimSpace(strings.SplitN(stdout.String(), "\n", 2)[0])
@@ -409,7 +409,7 @@ func (c *SingBoxCore) Check(ctx context.Context, config []byte) error {
 	cmd.Stderr = &stderr
 	cmd.Stdout = &boundedBuffer{limit: 1024}
 
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		msg := classifySingBoxError(stderr.String())
 		return wrapPermanentError(CodeConfigCheckFailed, msg, errors.New(msg))
 	}

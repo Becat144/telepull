@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Crown, Gauge, Globe, LogOut, QrCode, RefreshCw, Smartphone, Zap } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
 import { api, bytes, connected, dashboard, duration, notify, onPush, post, refresh, refreshProfiles, repeat, run, when } from './api'
+import { currentPlatform, examplePath } from './platform'
 import { proxyModeLabel, proxyStateMeta } from './proxyApi'
 import ProxyForm from './Proxy.vue'
 import QR from './QR.vue'
@@ -347,7 +348,7 @@ async function logout(namespace: 'control' | 'download') {
         <div class="stack">
           <small>仅支持未设置本地锁屏密码的 tdata。ZIP 最多 50 MB，只读导入绝不修改您的原文件。</small>
           <label>上传 ZIP<input type="file" accept=".zip" @change="file = ($event.target as HTMLInputElement).files?.[0]"></label>
-          <label>或 NAS 共享目录路径<input v-model.trim="path" :disabled="!!file" placeholder="/共享目录/tdata"></label>
+          <label>或 tdata 目录路径<input v-model.trim="path" :disabled="!!file" :placeholder="examplePath(currentPlatform, 'tdata')"></label>
           <button type="button" :disabled="busy || !connected || (!file && !path)" @click="start('desktop', 'control')">导入会话</button>
         </div>
       </details>

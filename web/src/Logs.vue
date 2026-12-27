@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Download, FileText, Search } from 'lucide-vue-next'
 import { appUrl, query, usePage, when } from './api'
+import { appEyebrow, currentPlatform } from './platform'
 import type { Log } from './models'
 import Pager from './Pager.vue'
 
 const props = defineProps<{ embedded?: boolean }>()
+const eyebrow = computed(() => `${appEyebrow(currentPlatform.value)} · 诊断追踪`)
 const q = ref('')
 const { rows, page, pages, total, load, loading } = usePage<Log>(() => 'logs' + query({ q: q.value }), 30)
 onMounted(() => load())
@@ -14,7 +16,7 @@ onMounted(() => load())
   <div class="stack" :class="{ 'page-view': !props.embedded }">
     <div v-if="!props.embedded" class="page-head">
       <div>
-        <span class="eyebrow">飞牛应用 · 诊断追踪</span>
+        <span class="eyebrow">{{ eyebrow }}</span>
         <h2>系统日志</h2>
       </div>
       <a class="button" :href="appUrl('api/logs/export')" download><Download />下载脱敏诊断包</a>

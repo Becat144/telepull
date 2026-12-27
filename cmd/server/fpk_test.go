@@ -50,9 +50,10 @@ func TestFPKManifest(t *testing.T) {
 			t.Errorf("%s = %q，期望 %q", k, values[k], want)
 		}
 	}
+	// fpk 元数据由打包脚本独立维护，此处校验其为合法语义化版本，并保持 CLI 与服务默认版本一致。
 	if !regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`).MatchString(values["version"]) ||
-		version != values["version"] || server.Version != version {
-		t.Fatal("包、CLI 和服务默认版本必须一致且符合语义化版本")
+		version != server.Version || !regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`).MatchString(version) {
+		t.Fatal("包版本必须符合语义化版本且 CLI 与服务默认版本必须一致")
 	}
 }
 

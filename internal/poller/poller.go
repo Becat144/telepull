@@ -4,6 +4,7 @@ package poller
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,11 +24,20 @@ type Poller struct {
 	ProxyReady    func() bool
 	// OnSavedCommand 在收藏夹指令回执随水位事务提交后触发；Server 负责接线执行。
 	OnSavedCommand func(cmd string, msgID int64)
-	mu            sync.Mutex
-	lag           map[int64]int64
-	cancel        context.CancelFunc
-	done          chan struct{}
-	wake          chan struct{}
+	// 后台任务每次使用授权目录前都要复核当前快照，防止继续使用失效的路径。
+	CurrentRoots func() []string
+	mu           sync.Mutex
+	lag          map[int64]int64
+	cancel       context.CancelFunc
+	done         chan struct{}
+	wake         chan struct{}
+}
+
+func (p *Poller) allowedRoots() []string {
+	if p.CurrentRoots != nil {
+		return p.CurrentRoots()
+	}
+	return slices.Clone(p.AllowedRoots)
 }
 
 func New(db *store.Store, s *engine.Sessions) *Poller {
@@ -121,7 +131,7 @@ func (p *Poller) poll(ctx context.Context, id int64, k engine.Kind) error {
 		if e != nil {
 			return e
 		}
-		m := Merge{Source: cur, Rule: r, GlobalRouting: p.GlobalRouting, AllowedRoots: p.AllowedRoots, RealtimePoll: k == engine.Poll}
+		m := Merge{Source: cur, Rule: r, GlobalRouting: p.GlobalRouting, AllowedRoots: p.allowedRoots(), RealtimePoll: k == engine.Poll}
 		if e = m.Apply(tx, msgs, false, now); e != nil {
 			return e
 		}
@@ -238,7 +248,7 @@ func (p *Poller) Start(parent context.Context) {
 }
 
 func (p *Poller) flushExpired(ctx context.Context, a store.Source) error {
-	m := Merge{Source: a, GlobalRouting: p.GlobalRouting, AllowedRoots: p.AllowedRoots}
+	m := Merge{Source: a, GlobalRouting: p.GlobalRouting, AllowedRoots: p.allowedRoots()}
 	now := p.Now().Unix()
 	groups, e := p.DB.Groups(a.ID)
 	if e != nil {

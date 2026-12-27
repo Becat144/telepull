@@ -69,6 +69,33 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
+// OpenReadOnly 以只读方式打开已存在的数据库，供离线/停用账号引用关系检查使用。
+func OpenReadOnly(path string) (*Store, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	path = filepath.ToSlash(path)
+	if path[0] != '/' {
+		path = "/" + path
+	}
+	q := url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(5000)"}}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: q.Encode()}
+	db, err := sqlx.Open("sqlite", u.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	if err = db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	s := &Store{reader: db}
+	s.queries = queries{db}
+	return s, nil
+}
+
 // Write 通过写池的 _txlock=immediate 获取写锁。回调内只用 tx，避免嵌套写入和长时间 I/O。
 func (s *Store) Write(ctx context.Context, fn func(*Tx) error) error {
 	db, err := s.writer.BeginTxx(ctx, nil)
@@ -114,5 +141,12 @@ func (s *Store) Close() error {
 		delete(g.members, s)
 		g.mu.Unlock()
 	}
-	return errors.Join(s.reader.Close(), s.writer.Close())
+	var errs []error
+	if s.reader != nil {
+		errs = append(errs, s.reader.Close())
+	}
+	if s.writer != nil {
+		errs = append(errs, s.writer.Close())
+	}
+	return errors.Join(errs...)
 }

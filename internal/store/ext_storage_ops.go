@@ -39,7 +39,11 @@ func (s *Store) ListPoolBundles() ([]PoolBundle, error) {
 			members = []PoolMember{}
 		}
 		meta := ""
-		if row, err := s.Setting(poolMetaKey(p.ID)); err == nil {
+		row, err := s.Setting(poolMetaKey(p.ID))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil {
 			meta = row.Value
 		}
 		out = append(out, PoolBundle{Pool: p, Members: members, Meta: meta})

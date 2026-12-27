@@ -699,7 +699,7 @@ func (w *waveBotWorker) downloadLinks(links string) M {
 	defaultTarget := s.settings.DefaultTarget
 	defaultMode := firstStr(s.settings.MediaMode, "flat")
 	defaultTpl := s.settings.NamingTemplate
-	allowedRoots := slices.Clone(s.cfg.AllowedRoots)
+	allowedRoots := s.allowedRoots()
 	s.mu.RUnlock()
 	if ss == nil {
 		return M{"ok": false, "error": engine.ErrOffline.Error()}

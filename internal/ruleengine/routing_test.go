@@ -1,6 +1,7 @@
 package ruleengine
 
 import (
+	"runtime"
 	"testing"
 )
 
@@ -160,5 +161,76 @@ func TestEffectiveRoutingPreservesGlobalWhitelist(t *testing.T) {
 	custom := RoutingConfig{RoutingMode: "custom_only", TagIngestMode: "all"}
 	if eff := EffectiveRouting(custom, global); eff.TagIngestMode != "all" {
 		t.Fatalf("custom_only 应完全独立于全局: %+v", eff)
+	}
+}
+
+func TestWindowsReservedDeviceNames(t *testing.T) {
+	reserved := []string{
+		"CON", "con", "PRN", "prn", "AUX", "aux", "NUL", "nul",
+		"COM1", "com2", "COM9", "LPT1", "lpt5", "LPT9",
+	}
+	for _, name := range reserved {
+		// 纯转义函数与平台无关，直接验证保留设备名处理逻辑。
+		got := escapeWindowsReservedName(name)
+		if isWindowsReservedStem(got) || got == "" {
+			t.Fatalf("escapeWindowsReservedName(%q) 未转义 Windows 保留设备名: %q", name, got)
+		}
+		withExt := escapeWindowsReservedName(name + ".mp4")
+		stem := withExt[:len(withExt)-len(".mp4")]
+		if isWindowsReservedStem(stem) {
+			t.Fatalf("escapeWindowsReservedName(%q) 未转义带扩展名的保留设备名: %q", name+".mp4", withExt)
+		}
+		if runtime.GOOS != "windows" {
+			continue
+		}
+		if got := sanitize(name); isWindowsReservedStem(got) || got == "" {
+			t.Fatalf("sanitize(%q) 未转义 Windows 保留设备名: %q", name, got)
+		}
+		withSanitizedExt := sanitize(name + ".mp4")
+		if isWindowsReservedStem(withSanitizedExt[:len(withSanitizedExt)-len(".mp4")]) {
+			t.Fatalf("sanitize(%q) 未转义带扩展名的保留设备名: %q", name+".mp4", withSanitizedExt)
+		}
+		ch, err := ChannelName(name)
+		if err != nil || isWindowsReservedStem(ch) {
+			t.Fatalf("ChannelName(%q) 应安全转义保留设备名: got=%q err=%v", name, ch, err)
+		}
+
+		// 验证自定义模板（如 "{title}"）在电影/平铺归档下不会产出 NUL.mp4 / CON.mp4
+		p, err := RenderTargetPath(PathOptions{
+			TargetDir: "/downloads",
+			Channel:   name,
+			Category:  name,
+			Mode:      "movie",
+			Template:  "{title}",
+			Message: RuleResult{
+				RawMessage: RawMessage{
+					MsgID:    99,
+					Date:     1767225600,
+					Caption:  name,
+					FileName: name + ".mp4",
+					Video:    true,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("RenderTargetPath(%q) 失败: %v", name, err)
+		}
+		if p == "" {
+			t.Fatalf("RenderTargetPath(%q) 返回空路径", name)
+		}
+	}
+
+	// Windows 上普通相近名称不应被误改；其他平台按原样保留字符行为。
+	for _, normal := range []string{"CONSOLE", "COM0", "COM10", "LPT0", "LPT10", "NULL", "AUXILIARY"} {
+		if got := sanitize(normal); got != normal {
+			t.Fatalf("普通名称 %q 不应被转义，实际为 %q", normal, got)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		for _, name := range reserved {
+			if got := sanitize(name); got != name {
+				t.Fatalf("非 Windows 平台应保持 %q 原样，实际为 %q", name, got)
+			}
+		}
 	}
 }

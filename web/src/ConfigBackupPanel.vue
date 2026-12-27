@@ -4,6 +4,7 @@ import {
   CheckCircle2, DatabaseBackup, Download, ShieldAlert, ShieldCheck, TriangleAlert, Upload,
 } from 'lucide-vue-next'
 import { api, errorText, notify, post, run, when } from './api'
+import { currentPlatform, examplePath } from './platform'
 import type { ConfigRestorePreview } from './models'
 
 const exporting = ref(false)
@@ -23,6 +24,13 @@ const commitReceipt = ref<{
 }>()
 
 const checksumValid = computed(() => preview.value?.valid ?? false)
+
+// 按当前平台生成目录映射示例：保留备份中的子目录名，前缀用平台示例下载根目录。
+function mappingExample(oldPath: string) {
+  const leaf = oldPath.split(/[\\/]/).filter(Boolean).pop() || 'downloads'
+  const base = examplePath(currentPlatform.value, 'download')
+  return base.replace(/[\\/]+$/, '') + (base.includes('\\') ? '\\' : '/') + leaf
+}
 
 async function exportBackup() {
   if (exporting.value) return
@@ -233,7 +241,7 @@ async function commitRestore() {
         <template v-if="preview.unmapped_paths?.length">
           <div v-for="p in preview.unmapped_paths" :key="p" class="mapping-row">
             <code class="mono clip" :title="p">{{ p }}</code>
-            <input v-model="pathMappings[p]" :placeholder="'本机新目录，例如 /vol1/downloads/' + p.split('/').filter(Boolean).pop()" class="mono">
+            <input v-model="pathMappings[p]" :placeholder="'本机新目录，例如 ' + mappingExample(p)" class="mono">
           </div>
         </template>
         <small v-else>无需额外映射的未匹配路径；如有本机目录差异，可在下方提交时使用默认映射。</small>

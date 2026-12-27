@@ -140,7 +140,8 @@ func (d *Downloader) taskTarget(ctx context.Context, a store.Task, s store.Sourc
 }
 
 func (d *Downloader) targetDir(ctx context.Context, dir string) (Volume, error) {
-	root, e := config.ValidateAllowedPath(dir, d.Roots)
+	roots := d.allowedRoots()
+	root, e := config.ValidateAllowedPath(dir, roots)
 	if e != nil {
 		return Volume{}, e
 	}
@@ -168,7 +169,7 @@ func (d *Downloader) targetDir(ctx context.Context, dir string) (Volume, error) 
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return v, e
 	}
-	if err := config.ProbeWritable(root, d.Roots); err != nil {
+	if err := config.ProbeWritable(root, roots); err != nil {
 		return v, err
 	}
 	if now, err := probe(root); err != nil || now != mount {

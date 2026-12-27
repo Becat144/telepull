@@ -1,8 +1,9 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package proxy
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 )
@@ -13,4 +14,8 @@ func sendGracefulTerm(cmd *exec.Cmd) error {
 		return os.ErrProcessDone
 	}
 	return cmd.Process.Signal(os.Interrupt)
+}
+
+func isGracefulTermUnsupported(err error) bool {
+	return errors.Is(err, errors.ErrUnsupported)
 }

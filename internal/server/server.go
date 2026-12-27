@@ -29,7 +29,7 @@ import (
 	"github.com/tg-fnos-dl/tg-fnos-dl/internal/store"
 )
 
-var Version = "2.0.0"
+var Version = "2.5.6"
 
 type mountedPrefixKey struct{}
 
@@ -90,8 +90,17 @@ type Server struct {
 	rebindAttempts                       int
 	nextRebindAt                         time.Time
 	flow                                 *loginFlow
+	roots                                atomic.Pointer[rootsSnapshot]
+	rootsMu                              sync.RWMutex
+	desktopMu                            sync.RWMutex
+	desktop                              DesktopBridge
+	bootstrapMu                          sync.Mutex
+	bootstrapTicket                      string
+	bootstrapExpires                     time.Time
 	// extState 供 Wave 2A/2B/2C 挂载各自运行时服务，避免并发修改本文件。
-	extState sync.Map
+	extState     sync.Map
+	setupTokenMu sync.Mutex
+	setupToken   string
 }
 
 func New(parent context.Context, c config.Config, db *store.Store, api engine.TelegramEngine) (*Server, error) {
@@ -185,7 +194,15 @@ func newRuntime(parent context.Context, c config.Config, db *store.Store, api en
 			}
 		})
 	}
+	s.initRoots()
 	if e = s.loadSettings(); e != nil {
+		cancel()
+		if ownsProxy {
+			_ = mgr.Close()
+		}
+		return nil, e
+	}
+	if e = s.initSetupTokenIfNeeded(); e != nil {
 		cancel()
 		if ownsProxy {
 			_ = mgr.Close()
@@ -282,6 +299,7 @@ func (s *Server) routes() http.Handler {
 		private.HandleFunc("POST /api/auth/logout", s.logout)
 		private.HandleFunc("POST /api/auth/logout-all", s.logout)
 		private.HandleFunc("POST /api/auth/password", s.logout)
+		s.registerDesktop(root, private)
 	}
 	private.HandleFunc("GET /api/dashboard", s.dashboard)
 	private.HandleFunc("GET /api/settings", s.getSettings)
@@ -332,6 +350,12 @@ func (s *Server) routes() http.Handler {
 		root.ServeHTTP(w, r)
 	}))
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 主账号入口覆盖 /a/ 分派，所有账号写入从路径校验到落库均与授权变更互斥。
+		if !s.child && s.cfg.IsDesktop() && r.Method != http.MethodGet && r.Method != http.MethodHead &&
+			r.URL.Path != "/api/desktop/fs/pick-dir" && r.URL.Path != "/api/desktop/fs/roots" {
+			s.rootsMu.RLock()
+			defer s.rootsMu.RUnlock()
+		}
 		if !s.child && strings.HasPrefix(r.URL.Path, "/a/") && s.serveProfile(w, r) {
 			return
 		}
@@ -447,15 +471,21 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if platform == "" {
 		platform = "linux"
 	}
+	loopback := isLoopbackRequest(r)
+	desktop := s.hasDesktopBridge() && loopback
 	respond(w, M{
-		"authenticated":    logged,
-		"setup_required":   missing,
-		"setup_allowed":    s.cfg.SetupAllowed(!missing),
-		"transport_secure": secure(r),
-		"platform":         platform,
-		"edition":          s.edition(),
-		"gateway_active":   s.cfg.GatewaySocket != "",
-		"tls_enabled":      s.cfg.TLSAutoSelfSigned || (s.cfg.TLSCertFile != "" && s.cfg.TLSKeyFile != ""),
+		"authenticated":        logged,
+		"setup_required":       missing,
+		"setup_allowed":        s.cfg.SetupAllowed(!missing),
+		"setup_token_required": s.requiresSetupToken(r),
+		"transport_secure":     secure(r),
+		"platform":             platform,
+		"desktop":              desktop,
+		"desktop_auto_login":   desktop && s.isDesktopAutoLoginEnabled(),
+		"loopback_local":       loopback,
+		"edition":              s.edition(),
+		"gateway_active":       s.cfg.GatewaySocket != "",
+		"tls_enabled":          s.cfg.TLSAutoSelfSigned || (s.cfg.TLSCertFile != "" && s.cfg.TLSKeyFile != ""),
 	}, nil)
 }
 
@@ -463,20 +493,30 @@ type credentials struct {
 	Password string `json:"password"`
 }
 
+type setupCredentials struct {
+	Password   string `json:"password"`
+	SetupToken string `json:"setup_token"`
+}
+
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.SetupAllowed(!s.missing()) {
 		fail(w, 403, config.ErrSetupRequired)
 		return
 	}
-	var v credentials
+	var v setupCredentials
 	if e := decode(r, &v); e != nil {
 		fail(w, 400, e)
+		return
+	}
+	if s.requiresSetupToken(r) && !s.verifySetupToken(v.SetupToken) {
+		fail(w, 403, errors.New("初始化令牌无效或缺失"))
 		return
 	}
 	if e := s.auth.Initialize(r.Context(), v.Password); e != nil {
 		fail(w, 403, e)
 		return
 	}
+	s.clearSetupToken()
 	respond(w, nil, nil)
 }
 
@@ -517,7 +557,11 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 			New string `json:"new_password"`
 		}
 		if e = decode(r, &v); e == nil {
-			e = s.auth.ChangePassword(r.Context(), v.Old, v.New)
+			if v.Old == "" && s.hasDesktopBridge() && isLoopbackRequest(r) {
+				e = s.auth.SetPasswordFromDesktopAutoLogin(r.Context(), v.New)
+			} else {
+				e = s.auth.ChangePassword(r.Context(), v.Old, v.New)
+			}
 		}
 		sid = ""
 	case "/api/auth/logout-all":

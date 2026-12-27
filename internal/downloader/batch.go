@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -55,6 +56,15 @@ type Downloader struct {
 	batchSeq        int64
 	lastExtMaintain time.Time
 	extMu           sync.Mutex
+	// 后台任务每次使用授权目录前都要复核当前快照，防止继续使用失效的路径。
+	CurrentRoots func() []string
+}
+
+func (d *Downloader) allowedRoots() []string {
+	if d.CurrentRoots != nil {
+		return d.CurrentRoots()
+	}
+	return slices.Clone(d.Roots)
 }
 
 // 实例级共享限速协调器：主账号与子账号的下载批次共用同一全局桶。

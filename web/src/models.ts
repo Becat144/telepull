@@ -1,13 +1,38 @@
 export interface Page<T> { items: T[]; total: number }
+export type Platform = 'fnos' | 'synology' | 'linux' | 'docker' | 'windows' | 'darwin'
 export interface Auth {
   authenticated: boolean
   setup_required: boolean
   setup_allowed: boolean
   transport_secure: boolean
-  platform?: 'fnos' | 'synology' | 'linux'
+  platform?: Platform
+  desktop?: boolean
+  loopback_local?: boolean
   edition?: 'standard' | 'lite'
   gateway_active?: boolean
   tls_enabled?: boolean
+  // 非本机回环首次初始化 Docker/CLI 服务时为 true，需要输入容器日志中的一次性初始化令牌
+  setup_token_required?: boolean
+  // 桌面端处于首启随机口令免密自动登录态时为 true，设置自定义密码锁后变为 false
+  desktop_auto_login?: boolean
+}
+export type DesktopCloseAction = 'hide' | 'quit'
+export interface DesktopState {
+  desktop: boolean
+  platform: Platform
+  close_action: DesktopCloseAction
+  dynamic_roots: string[]
+  default_root: string
+  // Windows 托盘可用时为 true；macOS 暂未启用系统托盘时为 false（未返回时按可用处理）
+  tray_available?: boolean
+  // 桌面端当前处于首启随机口令免密自动登录态
+  auto_login?: boolean
+}
+export interface DesktopPickDirResult {
+  canceled: boolean
+  path?: string
+  authorized?: boolean
+  writable?: boolean
 }
 export interface TelegramProfile {
   display_name: string; username: string; is_premium: boolean

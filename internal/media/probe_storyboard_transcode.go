@@ -162,7 +162,7 @@ func (p *Prober) ProbeFile(ctx context.Context, video string) (ProbeResult, erro
 	cmd.Stdout = out
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 400 {
 			msg = msg[:400]
@@ -316,7 +316,7 @@ func (g *Generator) grayFrame(ctx context.Context, video string, at float64, w, 
 	childproc.Configure(cmd)
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		return nil, err
 	}
 	if buf.Len() != w*h {
@@ -463,7 +463,7 @@ func (g *Generator) Cover(ctx context.Context, video, out string, at float64, wi
 			"-q:v", "3", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
 		childproc.Configure(cmd)
 		cmd.Stdout = f
-		if err := cmd.Run(); err != nil {
+		if err := childproc.Run(cmd); err != nil {
 			return fmt.Errorf("封面截帧失败 %w", err)
 		}
 		if _, err := f.Seek(0, 0); err != nil {
@@ -534,7 +534,7 @@ func (g *Generator) Transcode(ctx context.Context, src, dst, preset string, prob
 	childproc.Configure(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 400 {
 			msg = msg[:400]

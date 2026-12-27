@@ -644,7 +644,7 @@ func (s *Server) validateConfigRestore(backup M, mappings map[string]string) M {
 				}
 				if target, _ := alias["target_dir"].(string); target != "" {
 					mapped := mapRestorePath(target, mappings)
-					if _, err := config.ValidateAllowedPath(mapped, s.cfg.AllowedRoots); err != nil {
+					if _, err := config.ValidateAllowedPath(mapped, s.allowedRoots()); err != nil {
 						unmappedSet[target] = true
 					}
 				}
@@ -653,7 +653,7 @@ func (s *Server) validateConfigRestore(backup M, mappings map[string]string) M {
 		if settings, ok := backup["settings"].(map[string]any); ok {
 			if target, _ := settings["default_target"].(string); target != "" {
 				mapped := mapRestorePath(target, mappings)
-				if _, err := config.ValidateAllowedPath(mapped, s.cfg.AllowedRoots); err != nil {
+				if _, err := config.ValidateAllowedPath(mapped, s.allowedRoots()); err != nil {
 					unmappedSet[target] = true
 				}
 			}
@@ -794,7 +794,7 @@ func (s *Server) commitConfigRestore(w http.ResponseWriter, r *http.Request) {
 		if err := tx.SaveSetting(store.Setting{Key: "qccsao_tjjbqh_snapshot_v1", Value: currentSettings}); err != nil {
 			return nil, err
 		}
-		settings := remapBackupSettings(backupMap["settings"], effectiveMappings, s.cfg.AllowedRoots)
+		settings := remapBackupSettings(backupMap["settings"], effectiveMappings, s.allowedRoots())
 		if (input.MergeMode == "merge" && currentSettings != "") || settings == nil {
 			settings = s.settings
 		}
@@ -820,7 +820,7 @@ func (s *Server) commitConfigRestore(w http.ResponseWriter, r *http.Request) {
 			source := restoreSource(alias, s.extAccountID())
 			if source.TargetDir != "" {
 				mapped := mapRestorePath(source.TargetDir, effectiveMappings)
-				if canonical, err := config.ValidateAllowedPath(mapped, s.cfg.AllowedRoots); err == nil {
+				if canonical, err := config.ValidateAllowedPath(mapped, s.allowedRoots()); err == nil {
 					source.TargetDir = canonical
 				} else {
 					source.TargetDir = mapped
