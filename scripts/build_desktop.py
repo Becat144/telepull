@@ -20,6 +20,14 @@ import tempfile
 import zipfile
 from typing import Any, Iterator, Optional
 
+# Windows CI 默认使用 cp1252 控制台编码，强制 UTF-8 避免中文日志触发 UnicodeEncodeError。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))

@@ -51,11 +51,23 @@ jobs:
           npm run build
 
       - name: 运行服务端 Go 单元测试
-        run: go test -count=1 ./...
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            export TMP="${{ runner.temp }}"
+            export TEMP="${{ runner.temp }}"
+          fi
+          go test -count=1 ./...
 
       - name: 运行桌面端 Go 单元测试
         working-directory: cmd/desktop
-        run: go test -count=1 ./...
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            export TMP="${{ runner.temp }}"
+            export TEMP="${{ runner.temp }}"
+          fi
+          go test -count=1 ./...
 
   package-smoke:
     name: 安装包打包与 Docker 冒烟
@@ -155,4 +167,5 @@ jobs:
         shell: bash
         env:
           VERSION: "0.0.0-ci"
+          PYTHONUTF8: "1"
         run: python scripts/build_desktop.py --platform ${{ matrix.platform }} --variant lite --version "$VERSION"

@@ -181,6 +181,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          PYTHONUTF8: "1"
         run: python scripts/build_desktop.py --platform ${{ matrix.platform }} --variant all --version "$VERSION"
 
       - name: 上传 Windows 桌面端产物
