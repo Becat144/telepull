@@ -18,7 +18,7 @@
 
   <!-- Header -->
   <text x="600" y="44" text-anchor="middle" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="22" font-weight="800">TelePull 全链路工作流程</text>
-  <text x="600" y="68" text-anchor="middle" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">单一 Go + Vue 3 静态服务 · 免 Docker · 免申请 api_id / api_hash · 支持多账号并行</text>
+  <text x="600" y="68" text-anchor="middle" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">单一 Go + Vue 3 核心 · 飞牛 / 群晖 / Docker / Win &amp; Mac 桌面 · 免申请 api_id / api_hash · 多账号并行</text>
 
   <!-- Connector Arrows -->
   <g stroke="url(#arrowGrad)" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round">
@@ -101,12 +101,12 @@
     <rect x="30" y="38" width="24" height="16" rx="4" fill="#059669"/>
     <circle cx="48" cy="46" r="2.2" fill="#A7F3D0"/>
     <text x="76" y="44" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700">3. 存储与保护</text>
-    <text x="76" y="62" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">本地 NAS · 云盘直传</text>
+    <text x="76" y="62" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">本地磁盘 / NAS · 云盘直传</text>
 
     <g transform="translate(20, 88)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" fill="#334155">
       <rect x="0" y="0" width="214" height="34" rx="8" fill="#F8FAFC"/>
       <circle cx="14" cy="17" r="4" fill="#10B981"/>
-      <text x="28" y="22">跨共享目录直投 / 防覆盖</text>
+      <text x="28" y="22">授权目录直投 / 防覆盖</text>
 
       <rect x="0" y="42" width="214" height="34" rx="8" fill="#F8FAFC"/>
       <circle cx="14" cy="59" r="4" fill="#10B981"/>

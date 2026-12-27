@@ -4,15 +4,19 @@
 
 <br />
 
-[![Version](https://img.shields.io/badge/release-v2.5.10-1D63ED?style=flat-square)](docs/releases.md)
+[![Version](https://img.shields.io/badge/release-v2.6.0-1D63ED?style=flat-square)](docs/releases.md)
+[![CI](https://img.shields.io/github/actions/workflow/status/Becat144/telepull/ci.yml?branch=master&label=CI&style=flat-square)](https://github.com/Becat144/telepull/actions/workflows/ci.yml)
 [![fnOS](https://img.shields.io/badge/fnOS-1.2.0%2B%20(.fpk)-0EA5E9?style=flat-square)](#下载与版本信息)
 [![Synology](https://img.shields.io/badge/Synology-DSM%207%2B%20(.spk)-10B981?style=flat-square)](docs/synology-dsm7-guide.md)
+[![Docker](https://img.shields.io/badge/Docker-ghcr.io%20amd64%2Farm64-2496ED?style=flat-square)](docs/docker-guide.md)
+[![Windows](https://img.shields.io/badge/Windows-10%2F11%20Wails%20Desktop-0078D4?style=flat-square)](docs/desktop-guide.md)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-000000?style=flat-square)](docs/desktop-guide.md)
 [![Arch](https://img.shields.io/badge/arch-x86__64%20%7C%20ARM64-6366F1?style=flat-square)](#构建双架构安装包)
 [![Stack](https://img.shields.io/badge/stack-Go%20%2B%20Vue%203%20%2B%20SQLite-334155?style=flat-square)](#本地开发与-mock-模式)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=flat-square)](LICENSE)
 
 <p>
-  <strong>NAS 原生免 Docker 的 Telegram 视频自动同步、<code>#标签</code> 智能分流、媒体库管理与影视归档工具</strong><br />
+  <strong>全平台（飞牛 fnOS · 群晖 DSM 7 · Docker 双架构 · Windows / macOS 独立桌面端）的 Telegram 视频自动同步、<code>#标签</code> 智能分流、媒体库管理与影视归档工具</strong><br />
   使用自己的 Telegram 账号扫码授权，无需申请 <code>api_id</code> 或 <code>api_hash</code>。请仅下载有权访问和保存的内容。
 </p>
 
@@ -22,7 +26,10 @@
   <a href="#下载与版本信息">⬇️ 下载与校验</a> ·
   <a href="docs/releases.md">📝 更新日志</a> ·
   <a href="#3-分钟快速上手">🚀 快速上手</a> ·
+  <a href="docs/docker-guide.md">🐳 Docker 部署指南</a> ·
+  <a href="docs/desktop-guide.md">💻 Windows / macOS 桌面指南</a> ·
   <a href="docs/synology-dsm7-guide.md">📘 群晖 DSM 7 指南</a> ·
+  <a href="docs/google-drive-guide.md">☁️ Google Drive 指南</a> ·
   <a href="#本地开发与-mock-模式">🛠️ 本地开发</a>
 </p>
 
@@ -31,13 +38,15 @@
 ---
 
 > [!TIP]
-> **群晖 Synology DSM 7 用户**：现已支持套件中心原生 `.spk` 安装包（`x86_64` / `arm64` 双架构，免 Docker），完整的安装向导、共享文件夹「系统内部帐号」授权与反向代理配置请直达 👉 **[《群晖 Synology DSM 7 安装与使用指南》](docs/synology-dsm7-guide.md)**。
+> - **Docker 用户**：现已发布 GHCR 官方双架构镜像（`linux/amd64` + `linux/arm64`），支持 Compose 一键部署，详见 👉 **[《Docker 通用部署指南》](docs/docker-guide.md)**。
+> - **Windows / macOS 桌面用户**：支持 Wails 独立窗口与系统托盘常驻、免密打开管理台、原生文件夹授权，解压 / 拖拽安装即用 👉 **[《Windows / macOS 桌面版安装与使用指南》](docs/desktop-guide.md)**。
+> - **群晖 Synology DSM 7 用户**：支持套件中心原生 `.spk` 安装包（`x86_64` / `arm64` 双架构，免 Docker），完整的安装向导、共享文件夹「系统内部帐号」授权与反向代理配置请直达 👉 **[《群晖 Synology DSM 7 安装与使用指南》](docs/synology-dsm7-guide.md)**。
 
 ---
 
 ## 界面预览与功能导览
 
-> 下方截图来自 **v2.5.10 新版工作台（Mock 演示模式）**。从 v2.5.1 及更早版本升级时，可对照下表快速找到对应入口。
+> 下方截图来自 **新版工作台（Mock 演示模式）**。从 v2.5.1 及更早版本升级时，可对照下表快速找到对应入口。
 
 | 想做什么 | 新版工作台 (v2.5.5+) | 旧版 (v2.5.1 及更早) |
 | --- | --- | --- |
@@ -124,17 +133,21 @@
 
 ## 下载与版本信息
 
-从 **[GitHub Releases](https://github.com/Becat144/telepull/releases)** 下载正式安装包和同版校验清单。**[更新日志与下载信息页](docs/releases.md)** 汇总了最新 `v2.5.10` 双平台正式包及历史版本的 SHA-256 校验值。
+从 **[GitHub Releases](https://github.com/Becat144/telepull/releases)** 下载正式安装包和同版校验清单，或直接拉取 GHCR 容器镜像。**[更新日志与下载信息页](docs/releases.md)** 汇总了最新正式包及历史版本的 SHA-256 校验值。
 
-| 平台 | 安装包命名格式 | 架构 | 适用系统 |
+| 平台 | 安装包 / 镜像命名格式 | 架构 | 适用系统 |
 | :--- | :--- | :--- | :--- |
 | **飞牛 fnOS** | `tg-fnos-dl-<version>-x86.fpk` | `x86_64` | fnOS `1.2.0+` |
 | **飞牛 fnOS** | `tg-fnos-dl-<version>-arm.fpk` | `ARM64` (`aarch64`) | fnOS `1.2.0+` |
 | **群晖 DSM 7** | `tg-syno-dl-<version>-x86_64.spk` | `x86_64` | DSM `7.0+` |
 | **群晖 DSM 7** | `tg-syno-dl-<version>-arm64.spk` | `ARM64` (`aarch64`) | DSM `7.0+` |
+| **Docker** | `ghcr.io/becat144/telepull:latest` / `:full` / `:<version>`（含 `sing-box`）<br/>`ghcr.io/becat144/telepull:lite` / `:<version>-lite`（不含 `sing-box`） | `linux/amd64` + `linux/arm64` | 任意 Docker / Compose / NAS Container Manager |
+| **Windows 桌面版** | `TelePull-<version>-windows-amd64.zip` / `TelePull-<version>-windows-arm64.zip` | `x86_64` / `ARM64` | Windows 10 / 11（自动兼容 WebView2） |
+| **macOS 桌面版** | `TelePull-<version>-macos-arm64.dmg` / `TelePull-<version>-macos-amd64.dmg` | Apple Silicon (`arm64`) / Intel (`x86_64`) | macOS `12.0+` |
 
 > [!TIP]
-> 安装前请按[校验步骤](docs/releases.md#校验安装包)核对同版 `SHA256SUMS.txt`。不含内置 `sing-box` 的轻量包以 `-lite.fpk` / `-lite.spk` 结尾。
+> - 安装前请按[校验步骤](docs/releases.md#校验安装包)核对同版 `SHA256SUMS.txt`（GitHub Release 自动汇总全平台校验清单；本地运行 `scripts/build_desktop.py` 构建桌面版时输出 `dist/SHA256SUMS-desktop.txt`）。
+> - 不含内置 `sing-box` 的轻量包：NAS 包以 `-lite.fpk` / `-lite.spk` 结尾，Docker 镜像使用 `:lite`（或 `:<version>-lite`），桌面包以 `-lite.zip` / `-lite.dmg` 结尾（详见 [桌面版指南](docs/desktop-guide.md)）。
 
 ---
 
@@ -142,7 +155,8 @@
 
 | 能力模块 | 说明 |
 | :--- | :--- |
-| 🖥️ **NAS 原生免 Docker** | Vue 3 管理台内嵌于单一 Go 静态服务，无需 Node.js / Python / Docker；提供飞牛 `.fpk` 与群晖 `.spk` 双平台 `x86_64` / `ARM64` 安装包 |
+| 🖥️ **全平台原生 · 免 Docker 亦可桌面直装** | Vue 3 管理台内嵌于单一 Go 服务：NAS 原生提供飞牛 `.fpk` 与群晖 `.spk`（免 Docker）；同时提供 GHCR `linux/amd64` + `linux/arm64` Docker 镜像，以及基于 Wails v2 的 Windows / macOS 独立窗口桌面端（系统托盘常驻、原生文件夹授权） |
+| 🐳 **Docker 双架构 & 💻 桌面独立窗口** | Docker 支持 `PUID`/`PGID`/`UMASK` 权限降级与内置健康探针；桌面端免密引导直达管理台，支持「最小化到系统托盘后台下载 vs 直接退出」切换、自定义密码隐私锁与「选择本地文件夹」沙箱授权 |
 | 🔐 **免 API 凭证 · 多账号在线** | 直接扫码 / 手机号 / `tdata` 登录，无需申请 `api_id`；支持**多个 Telegram 账号同时在线**、统一任务队列汇总与**跨账号视频去重** |
 | 🎬 **媒体库 & 资源浏览 (v2.5)** | 内置海报墙 / 网格 / 列表媒体库，支持完整性检查、九宫格预览、自动转码（Remux / H.264 / HEVC）、频道联合搜索与选择下载计划 |
 | 🏷️ **`#标签` 智能分流 & 广告过滤** | 订阅级白名单/黑名单、`OR / AND / NOT` 规则组合、跨授权目录直投、同卷硬链接、广告过滤与规则模板、**收藏夹遥控无标签视频** |
@@ -161,7 +175,7 @@
 
 - **架构精简**：Vue 3 管理台通过 REST + WebSocket 与 Go 服务通信；SQLite 持久化配置、消息水位与下载索引，支持断点恢复与同名异内容防覆盖保护。
 - **独立引擎子进程**：下载核心采用固定版本 `iyear/tdl v0.20.4`，控制与下载默认共用单会话（扫码 1 次即用），大文件高频场景可按需启用双会话并发加速；可选调用系统 FFmpeg 生成视频封面。
-- **最小权限隔离**：应用以专用低权限用户运行，私有数据（数据库、主密钥、`tdl` 会话、日志与缓存）存放在 `TRIM_PKGVAR`，归档视频仅写入你明确授权的共享目录。
+- **最小权限隔离**：NAS 套件以专用低权限用户运行，Docker 容器通过 `gosu` 按 `PUID`/`PGID` 降权运行，私有数据（数据库、主密钥、`tdl` 会话、日志与缓存）严格隔离在状态目录（`TRIM_PKGVAR` / `/data` / 桌面系统配置目录）；归档视频仅允许写入显式授权的目录（NAS 共享目录、Docker `TRIM_DATA_SHARE_PATHS` 白名单或桌面端原生系统对话框选定的沙箱目录）。
 
 ---
 
@@ -178,9 +192,28 @@
 4. **授权媒体目录**：默认共享目录为 `tg-fnos-dl`。如需直投到已有影视目录，请在飞牛「系统设置 → 应用 → TG 视频下载器 → 文件夹权限」授予读写权限，重启应用后在管理台选择目标目录。
 5. **健康检查**：在 NAS 上执行 `curl -fsS http://127.0.0.1:18880/api/health`，确认返回 `engine_mode: "tdl"` 且 `engine_ready: true`。
 
+### 1B. 或者：Docker 一键启动 / Windows / macOS 桌面版双击即用
+
+**🐳 Docker 一键启动（双架构镜像自动匹配）**
+
+将仓库根目录的 [`docker-compose.yml`](docker-compose.yml) 放到服务器或 NAS 目录（如 `/opt/telepull`），执行：
+
+```bash
+mkdir -p data downloads && chmod 700 data
+docker compose up -d
+```
+
+浏览器访问 `http://NAS-IP:18880/`，按页面引导设置初始管理员密码即可。完整环境变量、挂载白名单与代理说明见 **[🐳 Docker 部署指南](docs/docker-guide.md)**。
+
+**💻 Windows / macOS 桌面版双击即用（免 Docker、免浏览器输网址）**
+
+- **Windows 10/11**：下载并**完整解压** `TelePull-<version>-windows-amd64.zip`（或 `-arm64.zip`），双击 `TelePull.exe` 即可自动打开独立窗口并免密进入管理台，自动常驻系统托盘。
+- **macOS 12+**：打开 `TelePull-<version>-macos-arm64.dmg`（Intel 选 `-amd64.dmg`）将 `TelePull.app` 拖入 `Applications` 启动；未公证构建首次若被 Gatekeeper 拦截，执行 `xattr -cr /Applications/TelePull.app` 或在「系统设置 → 隐私与安全性」点「仍要打开」。
+- 下载到其他盘符/移动硬盘请在管理台点击「选择本地文件夹」通过系统对话框授权；详细目录说明、关闭窗口策略与密码锁见 **[💻 Windows / macOS 桌面指南](docs/desktop-guide.md)**。
+
 ### 2. 配置代理与扫码登录
 
-1. 用管理员密码登录 Web 管理台，进入 **「账号与连接 → 网络与代理」** 选择外部代理或内置 `sing-box` 代理（支持节点链接 / Base64 订阅 / Mihomo YAML），测速连通后保存。
+1. 用管理员密码登录 Web 管理台（桌面版默认免密直接进入），进入 **「账号与连接 → 网络与代理」** 选择外部代理或内置 `sing-box` 代理（支持节点链接 / Base64 订阅 / Mihomo YAML），测速连通后保存。
 2. 进入 **「账号与连接 → Telegram 账号」**，使用 Telegram 手机端「设置 → 设备 → 连接桌面设备」**扫码 1 次**即可同时开启监听、扫描与下载（亦支持手机号登录或导入未加密的 Desktop `tdata`）。
 3. 登录后可在账号画像卡片按是否开通 **Telegram Premium** 一键应用并发档位：
 
@@ -259,7 +292,7 @@ flowchart LR
 
 ### ☁️ Google Drive 边下载边上传
 
-适用于使用内置 `tdl` 的 Linux NAS。开启后，选中订阅的视频直接流式上传至 Google Drive，**不在本地媒体目录保留副本**。
+适用于使用内置 `tdl` 的 Linux 环境（**飞牛 fnOS、群晖 DSM 7 及 Linux Docker 容器**）。开启后，选中订阅的视频直接流式上传至 Google Drive，**不在本地媒体目录保留副本**（注：WebDAV / S3 云存储适配支持全部平台）。
 
 > 完整图文步骤与常见问题请查看 **[Google Drive（谷歌网盘）添加与配置指南](docs/google-drive-guide.md)**。
 
@@ -335,6 +368,20 @@ go run ./cmd/server serve
 ## 构建双架构安装包
 
 环境要求：Python 3.9+、curl、Go、Node.js 与 npm（构建 `.fpk` 建议将官方 [fnpack](https://developer.fnnas.com/docs/cli/fnpack/) 加入 PATH）。
+
+### Docker 与 Windows / macOS 桌面版构建
+
+```bash
+# Docker Buildx 双架构镜像（full 标准版内置 sing-box / lite 轻量版）
+docker buildx build --platform linux/amd64,linux/arm64 --target full -t ghcr.io/becat144/telepull:latest .
+docker buildx build --platform linux/amd64,linux/arm64 --target lite -t ghcr.io/becat144/telepull:lite .
+# 本地单机测试可省略 --platform 或仅指定当前架构并加 --load 导入本地 Docker
+
+# Windows / macOS Wails 桌面版一键打包（需在目标桌面 OS 上构建，另需安装 wails v2.12.0 CLI）
+python scripts/build_desktop.py --platform auto --variant all
+```
+
+- 桌面脚本自动完成前端构建、`wails build`、下载并强校验目标平台 `tdl` 与 `sing-box`（PE / Mach-O 架构头 + SHA-256），在 `dist/` 生成便携 `.zip`（Windows）、`.dmg`（macOS）及 `SHA256SUMS-desktop.txt`；支持 `--nsis`、`--offline`、`--version` 等参数，详见 [桌面版指南第 7 节](docs/desktop-guide.md#7-从源码构建桌面版)。
 
 ```powershell
 # 飞牛 fnOS (.fpk) — Windows PowerShell
@@ -426,6 +473,20 @@ unset newpw
 ```
 
 </details>
+
+---
+
+## 文档导航与社区规范
+
+| 文档 | 说明 |
+| :--- | :--- |
+| 📝 **[版本更新日志与下载校验](docs/releases.md)** | 各版本新特性、全平台发行产物矩阵与 SHA-256 校验方法 |
+| 🐳 **[Docker 通用部署指南](docs/docker-guide.md)** | GHCR 双架构镜像、`docker-compose.yml`、`PUID`/`PGID` 权限与代理配置 |
+| 💻 **[Windows / macOS 桌面版指南](docs/desktop-guide.md)** | Wails 独立窗口、系统托盘、Powerbox 目录授权、密码锁与桌面端打包 |
+| 📘 **[群晖 Synology DSM 7 安装指南](docs/synology-dsm7-guide.md)** | 原生 `.spk` 安装、`sc-tg-syno-dl` 共享文件夹授权与反向代理 WebSocket 配置 |
+| ☁️ **[Google Drive 添加与配置指南](docs/google-drive-guide.md)** | OAuth 设备码一键登录、订阅直传分配与滚动缓存配置 |
+| 🤝 **[贡献与开发指南 (CONTRIBUTING.md)](CONTRIBUTING.md)** | 本地开发环境、跨平台模拟调试、测试门禁与提交规范 |
+| 🛡️ **[安全策略 (SECURITY.md)](SECURITY.md)** | 安全隔离边界、部署安全建议与私有漏洞上报流程 |
 
 ---
 

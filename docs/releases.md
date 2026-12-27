@@ -1,24 +1,78 @@
 # 版本更新日志与下载信息（Releases）
 
-> 从 **[GitHub Releases](https://github.com/Becat144/telepull/releases)** 下载正式版。当前最新正式版为 **[v2.5.10](https://github.com/Becat144/telepull/releases/tag/v2.5.10)**，同时提供飞牛 `.fpk` 和群晖 `.spk` 双平台安装包。
+> 从 **[GitHub Releases](https://github.com/Becat144/telepull/releases)** 下载正式版安装包或拉取 **[GHCR 官方容器镜像](https://github.com/Becat144/telepull/pkgs/container/telepull)**。当前最新版本为 **[v2.6.0](https://github.com/Becat144/telepull/releases/tag/v2.6.0)**，全面支持 **飞牛 fnOS (`.fpk`)**、**群晖 DSM 7 (`.spk`)**、**Docker 双架构 (`linux/amd64` + `linux/arm64`)** 以及 **Windows / macOS 独立桌面端 (`.zip` / `.dmg`)**。
 
 ## 校验安装包
 
-下载对应平台和架构的安装包及同一 Release 的 `SHA256SUMS.txt`。在下载目录中执行以下命令之一，将结果与清单中**同名文件**的 SHA-256 逐位核对。请将示例文件名换成实际下载的文件名。若不一致，请停止安装并重新下载。
+下载对应平台和架构的安装包及同一 Release 附带的统一校验清单 `SHA256SUMS.txt`（本地调用 `scripts/build_desktop.py` 构建桌面版时校验清单为 `dist/SHA256SUMS-desktop.txt`）。在下载目录中执行以下命令之一，将结果与清单中**同名文件**的 SHA-256 逐位核对。若不一致，请停止安装并重新下载。
 
 ```bash
-# Linux
-sha256sum tg-fnos-dl-2.5.10-x86.fpk
+# Linux（可核对单个文件，或直接用 -c --ignore-missing 批量校验已下载文件）
+sha256sum tg-fnos-dl-2.6.0-x86.fpk
+sha256sum -c --ignore-missing SHA256SUMS.txt
+
 # macOS
-shasum -a 256 tg-fnos-dl-2.5.10-x86.fpk
+shasum -a 256 TelePull-2.6.0-macos-arm64.dmg
 ```
 
 ```powershell
 # Windows PowerShell
-Get-FileHash -Algorithm SHA256 .\tg-fnos-dl-2.5.10-x86.fpk
+Get-FileHash -Algorithm SHA256 .\TelePull-2.6.0-windows-amd64.zip
 ```
 
-## v2.5.10（GitHub 最新正式版）
+---
+
+## v2.6.0（全平台正式版：NAS · Docker · Windows / macOS 桌面端）
+
+发布日期：`2026-12-27`
+
+### 核心新增与跨平台升级
+
+- **Docker 官方双架构镜像（`linux/amd64` + `linux/arm64`）**：
+  - 发布至 GitHub Container Registry（`ghcr.io/becat144/telepull`），同时提供**标准版**（`:latest` / `:full` / `:2.6.0`，内置 `tdl v0.20.4` + `sing-box v1.14.11` + `ffmpeg`）与**轻量版**（`:lite` / `:2.6.0-lite`，不含内置 `sing-box`，支持 `SING_BOX_BIN` 外挂）。
+  - 运行时基于 `debian:bookworm-slim`，集成 `tini` + `gosu` 实现 `PUID` / `PGID` / `UMASK` / `TZ` 非 root 权限降级（仅收敛 `/data` 私有目录权限，绝不递归 `chown -R` 既有大媒体库）；支持 `ADMIN_PASSWORD` / `ADMIN_PASSWORD_FILE` 首启自动初始化与零外部依赖的 `tg-fnos-dl healthcheck` 容器健康探针。
+  - 仓库根目录新增开箱即用的 [`docker-compose.yml`](../docker-compose.yml) 与 **[《Docker 通用部署指南》](docker-guide.md)**。
+- **Windows 10/11 与 macOS 12+ 原生独立窗口桌面端（Wails v2）**：
+  - 新增独立 Go 子模块 `cmd/desktop`（隔离 CGO / GUI 依赖），支持 `windows-amd64`、`windows-arm64`（便携 `.zip` 及可选 NSIS 安装器）与 `darwin-arm64`（Apple Silicon）、`darwin-amd64`（Intel）（`UDZO` 拖拽 `.dmg`），均提供 `full` 与 `lite` 变体。
+  - 双击即在 `127.0.0.1` 随机端口启动内嵌服务，通过 256-bit 一次性引导票据免密进入管理台；内置单实例互斥锁、Windows 系统托盘 / macOS 菜单栏常驻、「最小化到托盘继续后台下载 vs 直接退出」窗口关闭策略切换，以及修改自定义密码后自动启用启动隐私密码锁。
+  - 采用 **Powerbox 式动态目录沙箱授权**：默认仅读写用户下载目录下的 `TelePull` 子目录，需通过操作系统原生「选择本地文件夹」对话框显式授权其他盘符或外置移动硬盘，并支持一键「在资源管理器 / Finder 中打开」（越界路径严格 403 拦截）。详见 **[《Windows / macOS 桌面版指南》](desktop-guide.md)**。
+- **Windows / macOS 底层引擎适配与 Vue 3 全平台自适应**：
+  - 补齐 Windows 嵌套 Job Object 进程树生命周期托管（`CREATE_NO_WINDOW` 静默无黑框）、Win32 `CreatePseudoConsole` ConPTY 终端交互、Windows 保留设备名（`CON` / `NUL` / `COM1` 等）路径清洗，以及 macOS `Statfs` 卷空间探测与 POSIX PTY 支持。
+  - 扩展 `scripts/third_party_assets.json` 与 `scripts/binary_assets.py`，新增 Windows PE 头、macOS Mach-O 头及 `.zip` 防路径穿越安全校验；管理台前端全面适配 `fnos` / `synology` / `docker` / `windows` / `darwin` / `linux` 平台专属文案与设置项。
+- **GitHub Actions 全平台 CI 与 Release 自动化流水线**：
+  - 新增 `.github/workflows/ci.yml`（Ubuntu / Windows / macOS 三端测试矩阵、`.fpk` / `.spk` / Docker Buildx / Wails 构建冒烟）与 `.github/workflows/release.yml`（推送 `v*` 标签自动构建全平台产物、推送 GHCR 双架构镜像并生成统一 `SHA256SUMS.txt`）。
+
+- **安全与稳定性加固**：
+  - 动态授权目录引入跨平台目录身份校验与同句柄链访问（`openGrant` / `openRelative` / `mkdirAllAllowed`，Windows 使用 `NtCreateFile` + `FILE_SHARE_DELETE` + 句柄身份复核），杜绝校验与访问分离（TOCTOU）及目录替换越权。
+  - Docker 状态卷迁移器 `cmd/volume` 新增 `/proc/self/mountinfo` 解析、`openat2(RESOLVE_NO_XDEV)` 与 `st.Dev` / mount ID 三重挂载边界校验，防止同设备嵌套 bind mount 被误改权限；只读媒体挂载（`EROFS`）自动降级为告警并继续启动。
+  - 前端目录选择器统一 `refreshRoots()` 与手动顶层浏览的请求序号，避免旧请求延迟覆盖最新根列表或干扰目录写入探测。
+
+### 发行产物与镜像矩阵（v2.6.0）
+
+| 平台 | 变体 | 文件名 / 镜像 Tag | 架构 |
+| :--- | :--- | :--- | :--- |
+| **飞牛 fnOS** | 标准版 / 轻量版 | `tg-fnos-dl-2.6.0-x86.fpk` / `tg-fnos-dl-2.6.0-x86-lite.fpk` | `x86_64` |
+| **飞牛 fnOS** | 标准版 / 轻量版 | `tg-fnos-dl-2.6.0-arm.fpk` / `tg-fnos-dl-2.6.0-arm-lite.fpk` | `ARM64` (`aarch64`) |
+| **群晖 DSM 7** | 标准版 / 轻量版 | `tg-syno-dl-2.6.0-x86_64.spk` / `tg-syno-dl-2.6.0-x86_64-lite.spk` | `x86_64` |
+| **群晖 DSM 7** | 标准版 / 轻量版 | `tg-syno-dl-2.6.0-arm64.spk` / `tg-syno-dl-2.6.0-arm64-lite.spk` | `ARM64` (`aarch64`) |
+| **Windows 10/11** | 标准版 / 轻量版 | `TelePull-2.6.0-windows-amd64.zip` / `TelePull-2.6.0-windows-amd64-lite.zip` | `x86_64` (`amd64`) |
+| **Windows 10/11** | 标准版 / 轻量版 | `TelePull-2.6.0-windows-arm64.zip` / `TelePull-2.6.0-windows-arm64-lite.zip` | `ARM64` |
+| **macOS 12+** | 标准版 / 轻量版 | `TelePull-2.6.0-macos-arm64.dmg` / `TelePull-2.6.0-macos-arm64-lite.dmg` | Apple Silicon (`arm64`) |
+| **macOS 12+** | 标准版 / 轻量版 | `TelePull-2.6.0-macos-amd64.dmg` / `TelePull-2.6.0-macos-amd64-lite.dmg` | Intel (`x86_64`) |
+| **Docker (GHCR)** | 标准版（含 `sing-box`） | `ghcr.io/becat144/telepull:2.6.0` · `:latest` · `:full` | `linux/amd64` + `linux/arm64` |
+| **Docker (GHCR)** | 轻量版（不含 `sing-box`） | `ghcr.io/becat144/telepull:2.6.0-lite` · `:lite` | `linux/amd64` + `linux/arm64` |
+
+**本地已验证部署产物（飞牛 fnOS）**：
+
+| 文件名 | 平台 / 架构 | 大小 | SHA-256 |
+| :--- | :--- | :--- | :--- |
+| `tg-fnos-dl-2.6.0-x86.fpk` | 飞牛 fnOS · `x86_64` | 46.1 MB (48,355,011 B) | `6e01afab29bd448e67bf7f13f56ba23c078332097868ed36e4d8d63e72e70853` |
+
+> 各平台完整发行包的精确字节数与 SHA-256 校验值由 GitHub Actions 发布流水线自动计算并汇总至 [v2.6.0 Release](https://github.com/Becat144/telepull/releases/tag/v2.6.0) 的 `SHA256SUMS.txt`。
+
+---
+
+## v2.5.10
 
 发布日期：`2026-12-27`
 
